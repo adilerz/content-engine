@@ -11,6 +11,7 @@ import { ConnectionMap, GraphCanvas, TONE } from "./graph-canvas";
 import { AddStepModal } from "./add-step";
 import { NodePanel } from "./node-panel";
 import { BotsPanel } from "./bots-panel";
+import { WorkflowPanel } from "./workflow-panel";
 import "./overview.css";
 
 type Result = Record<string, unknown> & { ok: boolean };
@@ -30,6 +31,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
   const [zoom, setZoom] = useState(1);
   const [addCtx, setAddCtx] = useState<{ parent: string | null; key: number } | null>(null);
   const [botsOpen, setBotsOpen] = useState(false);
+  const [flowOpen, setFlowOpen] = useState(false);
   const [form, setForm] = useState<ConnectionForm | null>(null);
 
   const endpoint = `/api/projects/${encodeURIComponent(projectId)}/graph`;
@@ -242,6 +244,10 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                     label={connection.enabled ? "فعال" : "غیرفعال"}
                   />
                 )}
+                <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => setFlowOpen(true)}>
+                  <Icon name="spark" size={13} />
+                  اجرا و انتشار
+                </button>
                 {canEdit && (
                   <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void runCheck()}>
                     <Icon name="refresh" size={13} />
@@ -348,6 +354,21 @@ export function OverviewClient({ projectId }: { projectId: string }) {
           canManage={can("destinations.manage")}
           onClose={() => setBotsOpen(false)}
           onAct={act}
+        />
+      )}
+            {data && connection && (
+        <WorkflowPanel
+          open={flowOpen}
+          projectId={projectId}
+          initData={initData}
+          connectionId={connection.id}
+          canEdit={canEdit}
+          canSecrets={can("models.manage")}
+          onClose={() => setFlowOpen(false)}
+          onChanged={async (id) => {
+            await load();
+            if (id) setConnectionId(id);
+          }}
         />
       )}
 

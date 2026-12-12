@@ -1,6 +1,6 @@
 import type { IconName } from "@/components/icons";
 
-export type NodeKind = "source" | "media" | "ai_agent" | "rule" | "jev" | "destination";
+export type NodeKind = "source" | "media" | "ai_agent" | "rule" | "jev" | "transform" | "merge" | "variable" | "http" | "destination";
 export type HealthStatus = "ok" | "error" | "warn" | "unknown" | "incomplete";
 export type Health = { status: HealthStatus; detail: string };
 export type Branch = "always" | "pass" | "fail";
@@ -71,7 +71,9 @@ export type Snapshot = {
   permissions: string[];
 };
 
-export const KINDS: NodeKind[] = ["source", "media", "ai_agent", "rule", "jev", "destination"];
+export const KINDS: NodeKind[] = ["source", "media", "ai_agent", "rule", "jev", "transform", "merge", "variable", "http", "destination"];
+
+const FLOW: NodeKind[] = ["media", "ai_agent", "rule", "jev", "transform", "merge", "variable", "http", "destination"];
 
 export const KIND_META: Record<NodeKind, { label: string; icon: IconName; tip: string; after: string; next: NodeKind[] }> = {
   source: {
@@ -79,35 +81,63 @@ export const KIND_META: Record<NodeKind, { label: string; icon: IconName; tip: s
     icon: "rss",
     tip: "نقطه‌ی شروع جریان؛ RSS یا هر منبعی که خبر را وارد می‌کند.",
     after: "ادامه‌ی جریان را بساز؛ رسانه، AI، Rule یا مستقیم مقصد.",
-    next: ["media", "ai_agent", "rule", "jev", "destination"]
+    next: FLOW
   },
   media: {
     label: "رسانه",
     icon: "image",
     tip: "تصویر و ویدیو را از منبع تشخیص می‌دهد و مسیر ارسال مستقیم یا دانلود را تعیین می‌کند.",
     after: "پس از رسانه معمولاً AI یا مقصد می‌آید.",
-    next: ["media", "ai_agent", "rule", "jev", "destination"]
+    next: FLOW
   },
   ai_agent: {
     label: "عامل AI",
     icon: "cpu",
-    tip: "متن خبر را با پروفایل مدل انتخابی بازنویسی یا خلاصه می‌کند.",
+    tip: "متن خبر را با پروفایل مدل انتخابی بازنویسی می‌کند یا خروجی را در یک فیلد دلخواه می‌نویسد.",
     after: "خروجی AI را فیلتر کن یا مستقیم منتشر کن.",
-    next: ["media", "ai_agent", "rule", "jev", "destination"]
+    next: FLOW
   },
   rule: {
     label: "Rule",
     icon: "sliders",
     tip: "شرط قطعی؛ خبر را بر اساس عنوان یا متن به شاخه‌ی عبور یا رد می‌فرستد.",
     after: "هر شاخه‌ی عبور یا رد می‌تواند مسیر جداگانه داشته باشد.",
-    next: ["media", "ai_agent", "rule", "jev", "destination"]
+    next: FLOW
   },
   jev: {
     label: "Jev",
     icon: "spark",
-    tip: "ابزار تصمیم‌گیری هوشمند؛ با یک دستور متنی تصمیم می‌گیرد خبر ادامه پیدا کند یا نه.",
+    tip: "تصمیم‌گیری هوشمند با یک دستور متنی؛ امتیاز ۰ تا �100 می‌دهد و با آستانه شاخه‌ی عبور یا رد را تعیین می‌کند.",
     after: "شاخه‌ی عبور و رد را جداگانه ادامه بده.",
-    next: ["media", "ai_agent", "rule", "jev", "destination"]
+    next: FLOW
+  },
+  transform: {
+    label: "تبدیل داده",
+    icon: "edit",
+    tip: "فیلدها را با قالب‌ها بازنویسی یا با عبارت منظم جایگزین می‌کند.",
+    after: "بعد از تبدیل معمولاً AI، Rule یا مقصد می‌آید.",
+    next: FLOW
+  },
+  merge: {
+    label: "ترکیب",
+    icon: "layers",
+    tip: "خروجی چند شاخه را یکی می‌کند. به همه‌ی ورودی‌ها وصل کن.",
+    after: "بعد از ترکیب جریان را ادامه بده.",
+    next: FLOW
+  },
+  variable: {
+    label: "متغیر",
+    icon: "archive",
+    tip: "متغیرهای مشترک جریان را از روی داده یا قالب مقداردهی می‌کند. مراحل بعدی با vars.name به آن‌ها دسترسی دارند.",
+    after: "مقدارها در همه‌ی مراحل بعدی در دسترس هستند.",
+    next: FLOW
+  },
+  http: {
+    label: "درخواست HTTP",
+    icon: "external",
+    tip: "یک سرویس HTTPS خارجی را فراخوانی می‌کند و نتیجه را در یک فیلد ذخیره می‌کند.",
+    after: "نتیجه در فیلد خروجی انتخاب‌شده قرار دارد.",
+    next: FLOW
   },
   destination: {
     label: "مقصد",

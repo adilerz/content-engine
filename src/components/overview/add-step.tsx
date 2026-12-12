@@ -14,6 +14,16 @@ import {
   type NodeKind,
   type Snapshot
 } from "@/lib/graph-types";
+import {
+  formatAssignments,
+  formatHeaders,
+  formatMappings,
+  formatReplacements,
+  parseAssignments,
+  parseHeaders,
+  parseMappings,
+  parseReplacements
+} from "@/lib/workflow/text-config";
 
 type Values = Record<string, string | boolean>;
 
@@ -28,6 +38,9 @@ function initialValues(kind: NodeKind, initial: { name: string; config: Cfg } | 
     chatId: "",
     profileId: s("profileId", profiles[0]?.id || ""),
     instruction: s("instruction"),
+    agentTask: s("task", "rewrite"),
+    agentTarget: s("target", "draft"),
+    agentField: s("field"),
     field: s("field", "any"),
     operator: s("operator", "contains"),
     value: s("value"),
@@ -39,6 +52,17 @@ function initialValues(kind: NodeKind, initial: { name: string; config: Cfg } | 
     preferDirectUrl: b("preferDirectUrl", true),
     reuseTelegramFiles: b("reuseTelegramFiles", true),
     maxDirectMb: s("maxDirectMb", "20"),
+    mappings: formatMappings(c.mappings),
+    replacements: formatReplacements(c.replacements),
+    strategy: s("strategy", "merge"),
+    assignments: formatAssignments(c.assignments),
+    httpUrl: s("url"),
+    httpMethod: s("method", "GET"),
+    httpHeaders: formatHeaders(c.headers),
+    httpBody: s("body"),
+    httpPath: s("responsePath"),
+    httpTarget: s("target", "http"),
+    failOnStatus: b("failOnStatus", true),
     kind
   };
 }
@@ -64,7 +88,15 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
     if (!nameOnly) {
       if (kind === "source") config = { feedUrl: text("feedUrl"), pollIntervalMinutes: Number(text("interval")) };
       if (kind === "destination") config = { chatId: text("chatId") };
-      if (kind === "ai_agent") config = { profileId: text("profileId"), instruction: text("instruction") };
+      if (kind === "ai_agent") {
+        config = {
+          profileId: text("profileId"),
+          instruction: text("instruction"),
+          task: text("agentTask"),
+          target: text("agentTarget"),
+          field: text("agentField")
+        };
+      }
       if (kind === "rule") config = { field: text("field"), operator: text("operator"), value: text("value"), caseSensitive: flag("caseSensitive") };
       if (kind === "jev") config = { instruction: text("instruction"), threshold: Number(text("threshold")), agentComponentId: text("agentComponentId") };
       if (kind === "media") {
@@ -74,6 +106,20 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
           preferDirectUrl: flag("preferDirectUrl"),
           reuseTelegramFiles: flag("reuseTelegramFiles"),
           maxDirectMb: Number(text("maxDirectMb"))
+        };
+      }
+      if (kind === "transform") config = { mappings: parseMappings(text("mappings")), replacements: parseReplacements(text("replacements")) };
+      if (kind === "merge") config = { strategy: text("strategy") };
+      if (kind === "variable") config = { assignments: parseAssignments(text("assignments")) };
+      if (kind === "http") {
+        config = {
+          url: text("httpUrl"),
+          method: text("httpMethod"),
+          headers: parseHeaders(text("httpHeaders")),
+          body: text("httpBody"),
+          responsePath: text("httpPath"),
+          target: text("httpTarget"),
+          failOnStatus: flag("failOnStatus")
         };
       }
     }
@@ -116,8 +162,30 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
               {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} · {profile.model_id}</option>)}
             </select>
           </label>
+          <div className="ce-grid-2">
+            <label className="ce-field">
+              <span className="ce-label">وظیفه</span>
+              <select className="ce-select" value={text("agentTask")} onChange={(e) => set("agentTask", e.target.value)}>
+                <option value="rewrite">بازنویسی با قوانین پرامپت پروژه</option>
+                <option value="custom">فقط دستور همین عامل</option>
+              </select>
+            </label>
+            <label className="ce-field">
+              <span className="ce-label">محل نوشتن خروجی</span>
+              <select className="ce-select" value={text("agentTarget")} onChange={(e) => set("agentTarget", e.target.value)}>
+                <option value="draft">عنوان و متن خبر</option>
+                <option value="field">یک فیلد دلخواه</option>
+              </select>
+            </label>
+          </div>
+          {text("agentTarget") === "field" && (
+            <label className="ce-field">
+              <span className="ce-label">نام فیلد <small>مثل analysis.summary</small></span>
+              <input className="ce-input" dir="ltr" value={text("agentField")} onChange={(e) => set("agentField", e.target.value)} />
+            </label>
+          )}
           <label className="ce-field">
-            <span className="ce-label">دستور اضافه <small>اختیاری</small></span>
+            <span className="ce-label">دستور اضافه <small>اختیاری؛ از قالب‌هایی مثل {"{{vars.tone}}"} پشتیبانی می‌کند</small></span>
             <textarea className="ce-textarea" dir="auto" rows={3} value={text("instruction")} onChange={(e) => set("instruction", e.target.value)} maxLength={1000} />
           </label>
         </>
@@ -184,6 +252,75 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
             <span className="ce-label">سقف حجم ارسال مستقیم <small>مگابایت، حداکثر ۲۰</small></span>
             <input className="ce-input" type="number" min={1} max={20} value={text("maxDirectMb")} onChange={(e) => set("maxDirectMb", e.target.value)} />
           </label>
+        </>
+      )}
+
+      {!nameOnly && kind === "transform" && (
+        <>
+          <label className="ce-field">
+            <span className="ce-label">نگاشت فیلدها <small>هر خط: field = قالب</small></span>
+            <textarea className="ce-textarea" dir="ltr" rows={4} value={text("mappings")} onChange={(e) => set("mappings", e.target.value)} placeholder={"title = {{item.title | trim}}\nbody = {{item.body | truncate:1500}}"} />
+          </label>
+          <label className="ce-field">
+            <span className="ce-label">جایگزینی با عبارت منظم <small>هر خط: field | pattern | with</small></span>
+            <textarea className="ce-textarea" dir="ltr" rows={3} value={text("replacements")} onChange={(e) => set("replacements", e.target.value)} placeholder="body | \s+ |  " />
+          </label>
+        </>
+      )}
+
+      {!nameOnly && kind === "merge" && (
+        <label className="ce-field">
+          <span className="ce-label">روش ترکیب</span>
+          <select className="ce-select" value={text("strategy")} onChange={(e) => set("strategy", e.target.value)}>
+            <option value="merge">ادغام فیلدها (آخرین مقدار برنده)</option>
+            <option value="concat_body">الحاق متن‌ها</option>
+            <option value="first">فقط اولین ورودی</option>
+            <option value="last">فقط آخرین ورودی</option>
+          </select>
+        </label>
+      )}
+
+      {!nameOnly && kind === "variable" && (
+        <label className="ce-field">
+          <span className="ce-label">متغیرها <small>هر خط: name = قالب</small></span>
+          <textarea className="ce-textarea" dir="ltr" rows={4} value={text("assignments")} onChange={(e) => set("assignments", e.target.value)} placeholder="tone = {{vars.tone | default:formal}}" required />
+        </label>
+      )}
+
+      {!nameOnly && kind === "http" && (
+        <>
+          <div className="ce-grid-2">
+            <label className="ce-field">
+              <span className="ce-label">متد</span>
+              <select className="ce-select" value={text("httpMethod")} onChange={(e) => set("httpMethod", e.target.value)}>
+                <option value="GET">GET</option>
+                <option value="POST">POST (JSON)</option>
+              </select>
+            </label>
+            <label className="ce-field">
+              <span className="ce-label">فیلد خروجی</span>
+              <input className="ce-input" dir="ltr" value={text("httpTarget")} onChange={(e) => set("httpTarget", e.target.value)} />
+            </label>
+          </div>
+          <label className="ce-field">
+            <span className="ce-label">آدرس HTTPS</span>
+            <input className="ce-input" dir="ltr" value={text("httpUrl")} onChange={(e) => set("httpUrl", e.target.value)} placeholder="https://api.example.com/check?q={{item.title}}" required />
+          </label>
+          <label className="ce-field">
+            <span className="ce-label">هدرها <small>هر خط: Name: value؛ برای کلید از {"{{secrets.name}}"}</small></span>
+            <textarea className="ce-textarea" dir="ltr" rows={2} value={text("httpHeaders")} onChange={(e) => set("httpHeaders", e.target.value)} />
+          </label>
+          {text("httpMethod") === "POST" && (
+            <label className="ce-field">
+              <span className="ce-label">بدنه JSON</span>
+              <textarea className="ce-textarea" dir="ltr" rows={3} value={text("httpBody")} onChange={(e) => set("httpBody", e.target.value)} />
+            </label>
+          )}
+          <label className="ce-field">
+            <span className="ce-label">مسیر مقدار در پاسخ <small>اختیاری، مثل data.items[0].name</small></span>
+            <input className="ce-input" dir="ltr" value={text("httpPath")} onChange={(e) => set("httpPath", e.target.value)} />
+          </label>
+          <label className="ce-check"><input type="checkbox" checked={flag("failOnStatus")} onChange={(e) => set("failOnStatus", e.target.checked)} />پاسخ غیر ۲xx خطا حساب شود</label>
         </>
       )}
 

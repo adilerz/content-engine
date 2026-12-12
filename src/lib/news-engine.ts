@@ -10,6 +10,9 @@ import { createPersianDraft } from "@/lib/ai";
 import { resolveSafeFeedUrl, type PublicFeedAddress } from "@/lib/feed-security";
 import type { FeedArticle } from "@/lib/types";
 import { dispatchDeliveries, enqueueArticle, resolveRouting } from "@/lib/publisher";
+import { findPublishedWorkflow, hasWorkflowTargets, purgeWorkflowHistory } from "@/lib/workflow/store";
+import { startLiveRunForArticle, tickWorkflows } from "@/lib/workflow/executor";
+import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 
 type NewsSource = {
   id: string;
@@ -597,6 +600,8 @@ export async function runNewsMaintenance(projectId = "content-engine"): Promise<
     RETURNING id
   `;
 
+  await purgeWorkflowHistory(projectId, logRetentionDays);
+
   return {
     deletedArticles: articleRows.length,
     deletedDedupRows: dedupRows.length,
@@ -624,6 +629,8 @@ export async function runNewsTick(): Promise<{
   }
 
   try {
+    await ensureWorkflowSchema();
+
     // A single global lock plus last_tick_at provides a deterministic round-robin
     // across active projects while every operation remains bounded to one project.
     const projectRows = await db()`
@@ -674,6 +681,15 @@ export async function runNewsTick(): Promise<{
         status: "completed", projectId, sources: [], processed: dispatched.sent > 0,
         processingFailed: dispatched.failed > 0,
         queueHasMore: dispatched.more || await hasDueQueueItem(projectId), maintenance: null
+      };
+    }
+
+    const workflowTick = await tickWorkflows(projectId, 15_000);
+    if (workflowTick.executed > 0) {
+      return {
+        status: "completed", projectId, sources: [], processed: true,
+        processingFailed: workflowTick.failed,
+        queueHasMore: workflowTick.more || await hasDueQueueItem(projectId), maintenance: null
       };
     }
 
@@ -771,12 +787,18 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
   let stage: "ai" | "telegram" = "ai";
   const sql = db();
   try {
+    await ensureWorkflowSchema();
+
     await sql`
       UPDATE articles
       SET status = CASE WHEN draft_title IS NOT NULL AND draft_body IS NOT NULL THEN 'review_sending' ELSE 'processing_failed' END,
           error_message = 'Recovered an interrupted processing attempt.', updated_at = NOW()
       WHERE project_id = ${projectId} AND status = 'processing'
         AND updated_at < NOW() - INTERVAL '15 minutes'
+        AND NOT EXISTS (
+          SELECT 1 FROM graph_runs r
+          WHERE r.article_id = articles.id AND r.status IN ('queued', 'running', 'waiting', 'paused')
+        )
     `;
 
     const rows = await sql`
@@ -805,6 +827,14 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
 
     article = rows[0];
     if (!article) return { processed: false, hasMore: await hasDueQueueItem(projectId), failed: false };
+
+    if (!article.draft_title?.trim() && article.origin_source_id) {
+      const workflow = await findPublishedWorkflow(projectId, article.origin_source_id);
+      if (workflow) {
+        await startLiveRunForArticle(projectId, article.id, workflow);
+        return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
+      }
+    }
 
     let title = article.draft_title || "";
     let body = article.draft_body || "";
@@ -835,7 +865,8 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
 
     stage = "telegram";
     const routing = await resolveRouting(article.origin_source_id, projectId);
-    if (routing.auto && routing.destinationIds.length > 0) {
+    const forcedReview = await hasWorkflowTargets(article.id);
+    if (!forcedReview && routing.auto && routing.destinationIds.length > 0) {
       await enqueueArticle(article.id, "auto", ["review_sending"], projectId);
       await sql`
         UPDATE automation_runs SET drafted_count = drafted_count + 1

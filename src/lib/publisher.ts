@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
+import { resolveBotToken, telegramCall } from "@/lib/bots";
+import { sendMedia } from "@/lib/media";
+import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { editArticleStatusMessage, editReviewMessage, escapeHtml, telegramRequest } from "@/lib/telegram";
 
 const DEFAULT_PROJECT_ID = "content-engine";
@@ -29,9 +32,27 @@ type Candidate = {
   source_excerpt: string | null;
   link: string;
   origin_source_name: string | null;
+  bot_id: string | null;
+  workflow_media: unknown;
 };
 export type DispatchSummary = { sent: number; failed: number; skipped: boolean; more: boolean };
 const MAX_DELIVERY_ATTEMPTS = 5;
+
+function firstMedia(value: unknown): { kind: "image" | "video"; url: string } | null {
+  let list = value;
+  if (typeof list === "string") {
+    try { list = JSON.parse(list) as unknown; } catch { return null; }
+  }
+  if (!Array.isArray(list)) return null;
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if ((record.kind === "image" || record.kind === "video") && typeof record.url === "string") {
+      return { kind: record.kind, url: record.url };
+    }
+  }
+  return null;
+}
 
 async function acquireLock(name: string, seconds: number): Promise<boolean> {
   const rows = await db()`
@@ -113,6 +134,7 @@ export async function enqueueArticle(
   fromStatuses: string[],
   requestedProjectId?: string
 ): Promise<number> {
+  await ensureWorkflowSchema();
   const sql = db();
   const articleRows = await sql`
     SELECT project_id, origin_source_id, review_chat_id, review_message_id,
@@ -130,16 +152,25 @@ export async function enqueueArticle(
   const article = articleRows[0];
   if (!article) throw new Error("خبر پیدا نشد یا به این پروژه تعلق ندارد.");
   const projectId = article.project_id;
-  const routing = await resolveRouting(article.origin_source_id, projectId);
-  let destinationIds = routing.destinationIds;
-  if (destinationIds.length === 0) {
-    const defaults = await sql`
-      SELECT id FROM destinations
-      WHERE project_id = ${projectId} AND enabled = TRUE AND is_default = TRUE
-    ` as unknown as Array<{ id: string }>;
-    destinationIds = defaults.map((row) => row.id);
+
+  const stored = await sql`
+    SELECT destination_id, bot_id FROM article_workflow_targets WHERE article_id = ${articleId} AND project_id = ${projectId}
+  ` as unknown as Array<{ destination_id: string; bot_id: string }>;
+  let targets: Array<{ destination_id: string; bot_id: string }> = stored.map((row) => ({ destination_id: row.destination_id, bot_id: row.bot_id || "" }));
+
+  if (targets.length === 0) {
+    const routing = await resolveRouting(article.origin_source_id, projectId);
+    let destinationIds = routing.destinationIds;
+    if (destinationIds.length === 0) {
+      const defaults = await sql`
+        SELECT id FROM destinations
+        WHERE project_id = ${projectId} AND enabled = TRUE AND is_default = TRUE
+      ` as unknown as Array<{ id: string }>;
+      destinationIds = defaults.map((row) => row.id);
+    }
+    targets = destinationIds.map((id) => ({ destination_id: id, bot_id: "" }));
   }
-  if (destinationIds.length === 0) throw new Error("هیچ مقصد فعالی برای انتشار در این پروژه تعریف نشده است.");
+  if (targets.length === 0) throw new Error("هیچ مقصد فعالی برای انتشار در این پروژه تعریف نشده است.");
 
   const rows = await sql`
     WITH moved AS (
@@ -149,13 +180,13 @@ export async function enqueueArticle(
         AND status IN (SELECT jsonb_array_elements_text(${JSON.stringify(fromStatuses)}::jsonb))
       RETURNING id, project_id
     )
-    INSERT INTO article_deliveries (article_id, destination_id, project_id, origin, status, attempts, error_message, queued_at, updated_at)
-    SELECT moved.id, dest.value, moved.project_id, ${origin}::text, 'queued', 0, NULL, NOW(), NOW()
+    INSERT INTO article_deliveries (article_id, destination_id, project_id, origin, status, attempts, error_message, queued_at, updated_at, bot_id)
+    SELECT moved.id, t.destination_id, moved.project_id, ${origin}::text, 'queued', 0, NULL, NOW(), NOW(), NULLIF(t.bot_id, '')
     FROM moved
-    CROSS JOIN jsonb_array_elements_text(${JSON.stringify(destinationIds)}::jsonb) AS dest(value)
-    INNER JOIN destinations d ON d.id = dest.value AND d.project_id = moved.project_id AND d.enabled = TRUE
+    CROSS JOIN jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) AS t(destination_id text, bot_id text)
+    INNER JOIN destinations d ON d.id = t.destination_id AND d.project_id = moved.project_id AND d.enabled = TRUE
     ON CONFLICT (article_id, destination_id) DO UPDATE
-      SET project_id = EXCLUDED.project_id, origin = EXCLUDED.origin,
+      SET project_id = EXCLUDED.project_id, origin = EXCLUDED.origin, bot_id = EXCLUDED.bot_id,
           status = 'queued', attempts = 0, error_message = NULL,
           queued_at = NOW(), updated_at = NOW()
       WHERE article_deliveries.project_id = EXCLUDED.project_id
@@ -266,6 +297,7 @@ async function finalizeArticle(articleId: string, projectId: string): Promise<vo
 }
 
 export async function dispatchDeliveries(options: { articleId?: string; max?: number; projectId?: string } = {}): Promise<DispatchSummary> {
+  await ensureWorkflowSchema();
   const max = Math.max(1, Math.min(20, options.max ?? 1));
   const articleId = options.articleId ?? null;
   let projectId = options.projectId || DEFAULT_PROJECT_ID;
@@ -314,7 +346,7 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
     const candidates = await sql`
       SELECT del.article_id, del.destination_id, d.chat_id,
              a.draft_title, a.draft_body, a.source_title, a.source_excerpt,
-             a.link, a.origin_source_name
+             a.link, a.origin_source_name, del.bot_id, a.workflow_media
       FROM article_deliveries del
       INNER JOIN articles a ON a.id = del.article_id AND a.project_id = del.project_id AND a.status = 'scheduled'
       INNER JOIN destinations d ON d.id = del.destination_id AND d.project_id = del.project_id AND d.enabled = TRUE
@@ -344,10 +376,24 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
       const attempts = Number(claim[0].attempts);
       touched.add(item.article_id);
       try {
-        const message = await telegramRequest<{ message_id: number; chat: { id: number } }>("sendMessage", {
-          chat_id: item.chat_id, text: renderPost(item), parse_mode: "HTML",
-          link_preview_options: { is_disabled: false }
-        }, 15_000);
+        const token = await resolveBotToken(projectId, item.bot_id);
+        const html = renderPost(item);
+        const media = firstMedia(item.workflow_media);
+        let message: { message_id: number } | null = null;
+        if (media && html.length <= 1000) {
+          try {
+            const sentMedia = await sendMedia({ token, chatId: item.chat_id, kind: media.kind, url: media.url, caption: html });
+            message = { message_id: sentMedia.messageId };
+          } catch {
+            message = null;
+          }
+        }
+        if (!message) {
+          message = await telegramCall<{ message_id: number }>(token, "sendMessage", {
+            chat_id: item.chat_id, text: html, parse_mode: "HTML",
+            link_preview_options: { is_disabled: false }
+          }, 15_000);
+        }
         await sql`
           UPDATE article_deliveries
           SET status = 'sent', message_id = ${message.message_id}, sent_at = NOW(), error_message = NULL, updated_at = NOW()

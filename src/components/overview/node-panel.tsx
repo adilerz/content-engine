@@ -15,6 +15,7 @@ import {
   type NodeKind,
   type Snapshot
 } from "@/lib/graph-types";
+import { formatLocals, parseLocals } from "@/lib/workflow/text-config";
 
 type Act = (action: string, values?: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
 type PlanItem = { url: string; kind: string; platform: string; method: string; botName: string; reason: string };
@@ -62,6 +63,11 @@ export function NodePanel({ node, connection, data, busy, onClose, onAct }: {
   const [testUrl, setTestUrl] = useState("");
   const [plan, setPlan] = useState<PlanItem[]>([]);
   const [run, setRun] = useState<RunResult | null>(null);
+  const runtimeCfg = (node.config.runtime ?? {}) as { retries?: number; timeoutSeconds?: number; onError?: string };
+  const [retries, setRetries] = useState(String(runtimeCfg.retries ?? 1));
+  const [timeoutSeconds, setTimeoutSeconds] = useState(String(runtimeCfg.timeoutSeconds || 0));
+  const [onError, setOnError] = useState(runtimeCfg.onError === "continue" ? "continue" : "fail");
+  const [locals, setLocals] = useState(formatLocals(node.config.locals));
   const routesKey = JSON.stringify(node.config.routes ?? []);
 
   useEffect(() => {
@@ -148,6 +154,16 @@ export function NodePanel({ node, connection, data, busy, onClose, onAct }: {
 
       {node.kind === "destination" && (
         <div className="ov-sec">
+          <h4>نحوه‌ی تحویل</h4>
+          <select
+            className="ce-select"
+            value={String(node.config.mode || "publish")}
+            disabled={!canFlow || busy}
+            onChange={(event) => void onAct("update_node", { nodeId: node.id, config: { mode: event.target.value } })}
+          >
+            <option value="publish">انتشار خودکار (در صورت فعال بودن انتشار خودکار؛ وگرنه بازبینی)</option>
+            <option value="review">همیشه بازبینی دستی</option>
+          </select>
           <h4>Bot انتشار</h4>
           <select
             className="ce-select"
@@ -218,6 +234,46 @@ export function NodePanel({ node, connection, data, busy, onClose, onAct }: {
                 </p>
               )}
             </div>
+          )}
+        </div>
+      )}
+
+      {node.kind !== "source" && (
+        <div className="ov-sec">
+          <h4>تنظیمات اجرای مرحله</h4>
+          <div className="ov-inline">
+            <label className="ce-field">
+              <span className="ce-label">تلاش مجدد <small>۰ تا ۵</small></span>
+              <input className="ce-input" type="number" min={0} max={5} value={retries} disabled={!canFlow} onChange={(e) => setRetries(e.target.value)} />
+            </label>
+            <label className="ce-field">
+              <span className="ce-label">Timeout <small>ثانیه؛ ۰ = پیش‌فرض</small></span>
+              <input className="ce-input" type="number" min={0} max={60} value={timeoutSeconds} disabled={!canFlow} onChange={(e) => setTimeoutSeconds(e.target.value)} />
+            </label>
+          </div>
+          <select className="ce-select" value={onError} disabled={!canFlow} onChange={(e) => setOnError(e.target.value)}>
+            <option value="fail">با خطا، کل اجرا متوقف شود</option>
+            <option value="continue">با خطا، ورودی بدون تغییر ادامه پیدا کند</option>
+          </select>
+          <label className="ce-field">
+            <span className="ce-label">متغیرهای اختصاصی مرحله <small>هر خط: name = قالب؛ با {"{{local.name}}"} استفاده می‌شود</small></span>
+            <textarea className="ce-textarea" dir="ltr" rows={3} value={locals} disabled={!canFlow} onChange={(e) => setLocals(e.target.value)} />
+          </label>
+          {canFlow && (
+            <button
+              type="button"
+              className="ce-btn ce-btn-sm ce-btn-primary"
+              disabled={busy}
+              onClick={() => void onAct("update_node", {
+                nodeId: node.id,
+                config: {
+                  runtime: { retries: Number(retries), timeoutSeconds: Number(timeoutSeconds), onError },
+                  locals: parseLocals(locals)
+                }
+              })}
+            >
+              ذخیره تنظیمات اجرا
+            </button>
           )}
         </div>
       )}

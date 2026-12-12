@@ -500,7 +500,8 @@ async function generateWithCandidates(
   input: { title: string; excerpt: string; link: string },
   onlyProfileId?: string,
   projectId = "content-engine",
-  sourceId: string | null = null
+  sourceId: string | null = null,
+  extra?: { instruction: string; useRules: boolean }
 ): Promise<{ result: ProviderResult; candidate: Candidate; ruleIds: string[] }> {
   const loaded = await loadCandidates(onlyProfileId, projectId);
   let candidates = loaded.candidates;
@@ -517,8 +518,11 @@ async function generateWithCandidates(
       : "هیچ اتصال AI یا کلید Gemini در محیط سرور تنظیم نشده است.");
   }
 
-  const context = await resolvePromptContext(projectId, sourceId);
-  const prompt = buildPrompt(input, context.text);
+  const context = extra && !extra.useRules
+    ? { rules: [] as Array<{ id: string }>, text: "" }
+    : await resolvePromptContext(projectId, sourceId);
+  const policy = [context.text, extra?.instruction ? `ADDITIONAL INSTRUCTION\n${extra.instruction}` : ""].filter(Boolean).join("\n\n");
+  const prompt = buildPrompt(input, policy);
   const deadline = Date.now() + MAX_AI_RUN_MS;
   let lastError = "AI provider request failed.";
 
@@ -535,6 +539,7 @@ async function generateWithCandidates(
 
   throw new Error(lastError);
 }
+
 
 export async function createPersianDraft(input: {
   title: string;
@@ -598,5 +603,31 @@ export async function testProfile(profileId: string, projectId = "content-engine
     summary: generated.result.summary,
     provider: generated.candidate.provider,
     model: generated.candidate.modelId
+  };
+}
+export async function runAgent(input: {
+  projectId: string;
+  profileId: string | null;
+  title: string;
+  excerpt: string;
+  link: string;
+  instruction: string;
+  sourceId: string | null;
+  useRules: boolean;
+}): Promise<{ title: string; summary: string; provider: Provider; model: string; inputTokens: number; outputTokens: number }> {
+  const generated = await generateWithCandidates(
+    { title: input.title, excerpt: input.excerpt, link: input.link },
+    input.profileId ?? undefined,
+    input.projectId,
+    input.sourceId,
+    { instruction: input.instruction, useRules: input.useRules }
+  );
+  return {
+    title: generated.result.title,
+    summary: generated.result.summary,
+    provider: generated.candidate.provider,
+    model: generated.candidate.modelId,
+    inputTokens: generated.result.inputTokens,
+    outputTokens: generated.result.outputTokens
   };
 }

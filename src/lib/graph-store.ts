@@ -7,6 +7,7 @@ import { decryptSecret, encryptSecret, encryptionReady } from "@/lib/secret-box"
 import { ensureGraphSchema } from "@/lib/graph-schema";
 import { resolveBotToken, telegramCall } from "@/lib/bots";
 import { classifyUrl, planMedia, runDownloader, type DownloaderSpec } from "@/lib/media";
+import { isExtendedKind, sanitizeAgentNode, sanitizeExtendedConfig, sanitizeLocals, sanitizeRuntime } from "@/lib/workflow/node-config";
 import { safeHttp } from "@/lib/safe-http";
 import {
   KIND_META,
@@ -119,7 +120,7 @@ export function permissionFor(action: string, kind?: string): Permission {
   if (["save_bot", "delete_bot", "check_bot", "test_downloader"].includes(action)) return "destinations.manage";
   if (action === "create_component") {
     if (kind === "source") return "sources.manage";
-    if (kind === "destination") return "destinations.manage";
+    if (kind === "destination" || kind === "http") return "destinations.manage";
     if (kind === "ai_agent") return "models.manage";
   }
   return "rules.manage";
@@ -476,6 +477,7 @@ async function getNodeInfo(projectId: string, nodeId: string) {
 }
 
 async function sanitizeComponentConfig(kind: NodeKind, input: Cfg, projectId: string): Promise<Cfg> {
+  if (isExtendedKind(kind)) return sanitizeExtendedConfig(kind, input);
   if (kind === "rule") {
     const field = oneOf(input.field, ["title", "excerpt", "any"] as const, "any");
     const operator = oneOf(input.operator, ["contains", "not_contains", "starts_with", "regex"] as const, "contains");
@@ -513,12 +515,16 @@ async function sanitizeComponentConfig(kind: NodeKind, input: Cfg, projectId: st
       SELECT id FROM ai_profiles WHERE id = ${profileId} AND project_id = ${projectId} LIMIT 1
     `;
     if (!rows.length) throw new GraphError("پروفایل AI انتخاب‌شده معتبر نیست.");
-    return { profileId, instruction: text(input.instruction, 1000) };
+    try {
+      return { profileId, ...sanitizeAgentNode(input) };
+    } catch (error) {
+      throw new GraphError(error instanceof Error ? error.message : "تنظیمات عامل AI معتبر نیست.");
+    }
   }
   return {};
 }
 
-async function sanitizeNodeConfig(kind: NodeKind, input: Cfg, projectId: string): Promise<Cfg> {
+async function sanitizeNodeBase(kind: NodeKind, input: Cfg, projectId: string): Promise<Cfg> {
   if (kind === "media") {
     const raw = Array.isArray(input.routes) ? input.routes.slice(0, 20).map((item) => obj(item)) : [];
     const botRows = await db()`
@@ -550,9 +556,22 @@ async function sanitizeNodeConfig(kind: NodeKind, input: Cfg, projectId: string)
       `;
       if (!rows.length) throw new GraphError("Bot انتشار انتخاب‌شده معتبر نیست.");
     }
-    return { publisherBotId: botId };
+    return { publisherBotId: botId, mode: input.mode === "review" ? "review" : "publish" };
+  }
+  if (kind === "ai_agent") {
+    if (!Object.keys(input).some((key) => ["task", "target", "field", "instruction"].includes(key))) return {};
+    try {
+      return sanitizeAgentNode(input);
+    } catch (error) {
+      throw new GraphError(error instanceof Error ? error.message : "تنظیمات عامل AI معتبر نیست.");
+    }
   }
   return {};
+}
+
+async function sanitizeNodeConfig(kind: NodeKind, input: Cfg, projectId: string): Promise<Cfg> {
+  const base = await sanitizeNodeBase(kind, input, projectId);
+  return { ...base, runtime: sanitizeRuntime(input.runtime), locals: sanitizeLocals(input.locals) };
 }
 
 async function storeHealth(componentId: string, status: HealthStatus, detail: string): Promise<void> {
@@ -647,7 +666,7 @@ async function checkBot(projectId: string, botId: string): Promise<Health> {
   return health;
 }
 
-async function loadDownloaderSpec(projectId: string, botId: string): Promise<DownloaderSpec> {
+export async function loadDownloaderSpec(projectId: string, botId: string): Promise<DownloaderSpec> {
   const rows = await db()`
     SELECT role, token_encrypted, config, enabled FROM graph_bots WHERE id = ${botId} AND project_id = ${projectId} LIMIT 1
   ` as unknown as Row[];
@@ -851,7 +870,7 @@ export async function runAction(
 
     case "update_node": {
       const node = await getNodeInfo(projectId, text(payload.nodeId, 80));
-      const cfg = await sanitizeNodeConfig(node.kind, obj(payload.config), projectId);
+      const cfg = await sanitizeNodeConfig(node.kind, { ...node.config, ...obj(payload.config) }, projectId);
       await sql`UPDATE graph_nodes SET config = ${JSON.stringify(cfg)}::jsonb WHERE id = ${node.id} AND project_id = ${projectId}`;
       await log(node.id);
       return {};
