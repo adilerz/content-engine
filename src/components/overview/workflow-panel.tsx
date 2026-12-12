@@ -76,13 +76,15 @@ function Steps({ detail }: { detail: Detail }) {
   );
 }
 
-export function WorkflowPanel({ open, projectId, initData, connectionId, canEdit, canSecrets, onClose, onChanged }: {
+export function WorkflowPanel({ open, projectId, initData, connectionId, canEdit, canSecrets, initialTab, initialRunId, onClose, onChanged }: {
   open: boolean;
   projectId: string;
   initData: string;
   connectionId: string;
   canEdit: boolean;
   canSecrets: boolean;
+  initialTab?: Tab;
+  initialRunId?: string;
   onClose: () => void;
   onChanged: (connectionId?: string) => void | Promise<void>;
 }) {
@@ -169,6 +171,16 @@ export function WorkflowPanel({ open, projectId, initData, connectionId, canEdit
       setError(reason instanceof Error ? reason.message : "جزئیات اجرا بارگذاری نشد.");
     }
   }
+
+  useEffect(() => {
+    if (!open) return;
+    setTab(initialTab ?? "publish");
+    setStatus(null);
+    setDetail(null);
+    setError("");
+    setNotice("");
+    if (initialRunId) void openRun(initialRunId);
+  }, [open, connectionId, initialTab, initialRunId]);
 
   const errors = issues.filter((issue) => issue.level === "error");
   const warnings = issues.filter((issue) => issue.level === "warn");

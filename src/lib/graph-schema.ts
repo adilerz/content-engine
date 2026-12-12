@@ -11,6 +11,23 @@ const STATEMENTS: string[] = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS graph_connections_project_idx ON graph_connections (project_id, created_at)`,
+  `DO $$
+  BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'graph_connections' AND column_name = 'delivery_mode'
+    ) THEN
+      ALTER TABLE graph_connections ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'manual';
+      UPDATE graph_connections gc SET delivery_mode = 'auto'
+      WHERE EXISTS (
+        SELECT 1 FROM project_settings a
+        WHERE a.project_id = gc.project_id AND a.setting_key = 'auto_publish_enabled' AND a.value = 'true'::jsonb
+      ) AND EXISTS (
+        SELECT 1 FROM project_settings k
+        WHERE k.project_id = gc.project_id AND k.setting_key = 'global_kill_switch' AND k.value = 'false'::jsonb
+      );
+    END IF;
+  END $$`,
   `CREATE TABLE IF NOT EXISTS graph_components (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,

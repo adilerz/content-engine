@@ -5,6 +5,8 @@ import { logActivity, type Permission, type Role, permissionsFor } from "@/lib/a
 import { assertSafeFeedUrl } from "@/lib/feed-security";
 import { decryptSecret, encryptSecret, encryptionReady } from "@/lib/secret-box";
 import { ensureGraphSchema } from "@/lib/graph-schema";
+import { findOwnershipConflicts, ownershipMessage, publishedSourceIds } from "@/lib/workflow/ownership";
+import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { resolveBotToken, telegramCall } from "@/lib/bots";
 import { classifyUrl, planMedia, runDownloader, type DownloaderSpec } from "@/lib/media";
 import { isExtendedKind, sanitizeAgentNode, sanitizeExtendedConfig, sanitizeLocals, sanitizeRuntime } from "@/lib/workflow/node-config";
@@ -243,7 +245,7 @@ export async function loadSnapshot(projectId: string, role: Role): Promise<Snaps
 
   const [projectRows, connRows, compRows, nodeRows, edgeRows, linkRows, botRows, sourceRows, destRows, aiRows] = await Promise.all([
     sql`SELECT id, name, status FROM workspace_projects WHERE id = ${projectId} LIMIT 1`,
-    sql`SELECT id, name, description, enabled FROM graph_connections WHERE project_id = ${projectId} ORDER BY created_at ASC`,
+    sql`SELECT id, name, description, enabled, delivery_mode FROM graph_connections WHERE project_id = ${projectId} ORDER BY created_at ASC`,
     sql`SELECT id, kind, name, ref_id, config, health_status, health_detail, health_checked_at
         FROM graph_components WHERE project_id = ${projectId} ORDER BY created_at ASC`,
     sql`SELECT id, connection_id, component_id, config, position
@@ -415,6 +417,7 @@ export async function loadSnapshot(projectId: string, role: Role): Promise<Snaps
       name: str(row.name),
       description: str(row.description),
       enabled: Boolean(row.enabled),
+      delivery_mode: str(row.delivery_mode) === "auto" ? "auto" : "manual",
       nodes,
       edges,
       issues,
@@ -445,7 +448,7 @@ export async function loadSnapshot(projectId: string, role: Role): Promise<Snaps
 
 async function getConnection(projectId: string, id: string): Promise<Row> {
   const rows = await db()`
-    SELECT id, name FROM graph_connections WHERE id = ${id} AND project_id = ${projectId} LIMIT 1
+    SELECT id, name, enabled, delivery_mode FROM graph_connections WHERE id = ${id} AND project_id = ${projectId} LIMIT 1
   ` as unknown as Row[];
   if (!rows[0]) throw new GraphError("Connection پیدا نشد.", 404);
   return rows[0];
@@ -727,16 +730,46 @@ export async function runAction(
 
     case "update_connection": {
       const id = text(payload.connectionId, 80);
-      await getConnection(projectId, id);
+      const current = await getConnection(projectId, id);
       const name = text(payload.name, 80);
       if (name.length < 2) throw new GraphError("نام Connection باید حداقل ۲ کاراکتر باشد.");
+      const enabled = bool(payload.enabled, Boolean(current.enabled));
+      const deliveryMode = oneOf(payload.deliveryMode, ["manual", "auto"] as const, str(current.delivery_mode) === "auto" ? "auto" : "manual");
+      if (enabled && !current.enabled) {
+        await ensureWorkflowSchema();
+        const conflicts = await findOwnershipConflicts(projectId, id, await publishedSourceIds(projectId, id));
+        if (conflicts.length) throw new GraphError(ownershipMessage(conflicts), 409);
+      }
       await sql`
         UPDATE graph_connections
-        SET name = ${name}, description = ${text(payload.description, 300)}, enabled = ${bool(payload.enabled, true)}, updated_at = NOW()
+        SET name = ${name}, description = ${text(payload.description, 300)}, enabled = ${enabled},
+            delivery_mode = ${deliveryMode}, updated_at = NOW()
         WHERE id = ${id} AND project_id = ${projectId}
       `;
-      await log(id, name);
+      await log(id, `${name} · ${deliveryMode}${enabled ? "" : " · disabled"}`);
       return {};
+    }
+
+    case "release_unassigned": {
+      const id = text(payload.connectionId, 80);
+      const current = await getConnection(projectId, id);
+      await ensureWorkflowSchema();
+      const sourceIds = await publishedSourceIds(projectId, id);
+      if (!current.enabled || sourceIds.length === 0) throw new GraphError("ابتدا Connection را منتشر و فعال کن.", 409);
+      const rows = await sql`
+        UPDATE articles
+        SET status = 'discovered', attempt_count = 0, error_message = NULL, updated_at = NOW()
+        WHERE project_id = ${projectId} AND id IN (
+          SELECT id FROM articles
+          WHERE project_id = ${projectId} AND status = 'unassigned'
+            AND origin_source_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(sourceIds)}::jsonb))
+          ORDER BY COALESCE(published_at, created_at) DESC
+          LIMIT 50
+        )
+        RETURNING id
+      `;
+      await log(id, `${rows.length} released`);
+      return { released: rows.length };
     }
 
     case "delete_connection": {

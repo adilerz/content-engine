@@ -6,11 +6,10 @@ import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { fetchWowheadArticles } from "@/lib/wowhead";
 import { escapeHtml, telegramRequest } from "@/lib/telegram";
-import { createPersianDraft } from "@/lib/ai";
 import { resolveSafeFeedUrl, type PublicFeedAddress } from "@/lib/feed-security";
 import type { FeedArticle } from "@/lib/types";
-import { dispatchDeliveries, enqueueArticle, resolveRouting } from "@/lib/publisher";
-import { findPublishedWorkflow, hasWorkflowTargets, purgeWorkflowHistory } from "@/lib/workflow/store";
+import { dispatchDeliveries } from "@/lib/publisher";
+import { findPublishedWorkflow, purgeWorkflowHistory } from "@/lib/workflow/store";
 import { startLiveRunForArticle, tickWorkflows } from "@/lib/workflow/executor";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 
@@ -542,7 +541,7 @@ export async function runNewsMaintenance(projectId = "content-engine"): Promise<
         SELECT expired.id
         FROM articles AS expired
         WHERE expired.project_id = ${projectId}
-          AND expired.status IN ('published', 'rejected', 'filtered')
+          AND expired.status IN ('published', 'rejected', 'filtered', 'unassigned')
           AND expired.updated_at < NOW() - make_interval(days => COALESCE(
             (SELECT source.retention_days FROM news_sources AS source
              WHERE source.id = expired.origin_source_id AND source.project_id = expired.project_id),
@@ -702,12 +701,22 @@ export async function runNewsTick(): Promise<{
     }
 
     const dueSources = await db()`
-      SELECT id, project_id, name, kind, feed_url, enabled, poll_interval_minutes,
-             include_keywords, exclude_keywords, retention_days
-      FROM news_sources
-      WHERE project_id = ${projectId} AND enabled = TRUE
-        AND archived_at IS NULL AND next_fetch_at <= NOW()
-      ORDER BY next_fetch_at ASC, created_at ASC
+      SELECT src.id, src.project_id, src.name, src.kind, src.feed_url, src.enabled, src.poll_interval_minutes,
+             src.include_keywords, src.exclude_keywords, src.retention_days
+      FROM news_sources AS src
+      WHERE src.project_id = ${projectId} AND src.enabled = TRUE
+        AND src.archived_at IS NULL AND src.next_fetch_at <= NOW()
+        AND EXISTS (
+          SELECT 1
+          FROM graph_connections AS c
+          INNER JOIN graph_versions AS v ON v.id = c.published_version_id
+          WHERE c.project_id = src.project_id AND c.enabled = TRUE
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(v.snapshot->'nodes') AS n
+              WHERE n->>'kind' = 'source' AND n->>'connectionId' = c.id AND n->>'refId' = src.id
+            )
+        )
+      ORDER BY src.next_fetch_at ASC, src.created_at ASC
       LIMIT 1
     ` as unknown as NewsSource[];
     if (dueSources[0]) {
@@ -784,7 +793,7 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
   if (!locked) return { processed: false, hasMore: false, failed: false };
 
   let article: QueueArticle | undefined;
-  let stage: "ai" | "telegram" = "ai";
+  let stage: "workflow" | "telegram" = "workflow";
   const sql = db();
   try {
     await ensureWorkflowSchema();
@@ -828,59 +837,35 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
     article = rows[0];
     if (!article) return { processed: false, hasMore: await hasDueQueueItem(projectId), failed: false };
 
-    if (!article.draft_title?.trim() && article.origin_source_id) {
-      const workflow = await findPublishedWorkflow(projectId, article.origin_source_id);
-      if (workflow) {
-        await startLiveRunForArticle(projectId, article.id, workflow);
-        return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
+    const hasDraft = Boolean(article.draft_title?.trim() && article.draft_body?.trim());
+
+    if (!hasDraft) {
+      const workflow = article.origin_source_id ? await findPublishedWorkflow(projectId, article.origin_source_id) : null;
+      if (!workflow) {
+        await sql`
+          UPDATE articles
+          SET status = 'unassigned', attempt_count = 0,
+              error_message = 'هیچ Connection فعال و منتشرشده‌ای برای منبع این خبر وجود ندارد.',
+              updated_at = NOW()
+          WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
+        `;
+        return { processed: false, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
       }
-    }
-
-    let title = article.draft_title || "";
-    let body = article.draft_body || "";
-    let mode = article.ai_mode || "original";
-    if (!title.trim() || !body.trim()) {
-      const draft = await createPersianDraft({
-        title: article.source_title,
-        excerpt: article.source_excerpt || "",
-        link: article.link
-      }, projectId, article.origin_source_id);
-      title = draft.title;
-      body = draft.body;
-      mode = draft.mode;
-      await sql`
-        UPDATE articles
-        SET status = 'review_sending', draft_title = ${title}, draft_body = ${body},
-            ai_mode = ${mode}, applied_rule_ids = ${JSON.stringify(draft.ruleIds ?? [])}::jsonb,
-            error_message = NULL, updated_at = NOW()
-        WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
-      `;
-    } else {
-      stage = "telegram";
-      await sql`
-        UPDATE articles SET status = 'review_sending', error_message = NULL, updated_at = NOW()
-        WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
-      `;
-    }
-
-    stage = "telegram";
-    const routing = await resolveRouting(article.origin_source_id, projectId);
-    const forcedReview = await hasWorkflowTargets(article.id);
-    if (!forcedReview && routing.auto && routing.destinationIds.length > 0) {
-      await enqueueArticle(article.id, "auto", ["review_sending"], projectId);
-      await sql`
-        UPDATE automation_runs SET drafted_count = drafted_count + 1
-        WHERE project_id = ${projectId} AND id = (
-          SELECT id FROM automation_runs
-          WHERE project_id = ${projectId} AND source_id = ${article.origin_source_id}
-          ORDER BY started_at DESC LIMIT 1
-        )
-      `;
+      await startLiveRunForArticle(projectId, article.id, workflow);
       return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
     }
 
+    await sql`
+      UPDATE articles SET status = 'review_sending', error_message = NULL, updated_at = NOW()
+      WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
+    `;
+
+    stage = "telegram";
     const preview = await sendSourceReviewMessage(projectId, article.id, article.origin_source_name || "منبع خبری", {
-      title, body, link: article.link, aiMode: mode
+      title: article.draft_title as string,
+      body: article.draft_body as string,
+      link: article.link,
+      aiMode: article.ai_mode || "original"
     });
     await sql`
       UPDATE articles

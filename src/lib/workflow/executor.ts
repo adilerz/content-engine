@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/access";
-import { readSwitch } from "@/lib/publisher";
 import { getHandler } from "@/lib/workflow/registry";
 import { mergeItems, normalizeItem } from "@/lib/workflow/nodes";
 import { renderString, renderValue, text } from "@/lib/workflow/template";
@@ -258,16 +257,11 @@ async function handoff(run: RunRecord, graph: FlatGraph, steps: Map<string, Step
   const image = firstImage ? text(firstImage.url) : null;
   const mediaJson = JSON.stringify(media);
 
-  let publish = !intents.some((entry) => entry.mode === "review");
-  let downgraded = false;
-  if (publish) {
-    const auto = await readSwitch("auto_publish_enabled", false, run.project_id);
-    const kill = await readSwitch("global_kill_switch", true, run.project_id);
-    if (!auto || kill) {
-      publish = false;
-      downgraded = true;
-    }
-  }
+  const modeRows = await sql`
+    SELECT delivery_mode FROM graph_connections
+    WHERE id = ${run.connection_id} AND project_id = ${run.project_id} LIMIT 1
+  ` as unknown as Array<{ delivery_mode: string }>;
+  const publish = modeRows[0]?.delivery_mode === "auto" && !intents.some((entry) => entry.mode === "review");
 
   const targets = JSON.stringify(intents.map((entry) => ({ destination_id: entry.destinationId, bot_id: entry.botId })));
 
@@ -315,7 +309,7 @@ async function handoff(run: RunRecord, graph: FlatGraph, steps: Map<string, Step
       WHERE id = ${articleId} AND project_id = ${run.project_id} AND status = 'processing'
     `
   ]);
-  return { mode: "review", destinations: intents.length, downgraded };
+  return { mode: "review", destinations: intents.length };
 }
 
 async function yieldRun(run: RunRecord): Promise<void> {
@@ -349,6 +343,10 @@ async function claimRun(projectId: string, runId: string | null): Promise<RunRec
           OR (status = 'waiting' AND (resume_at IS NULL OR resume_at <= NOW()))
           OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < NOW())
         )
+        AND (
+          mode <> 'live'
+          OR EXISTS (SELECT 1 FROM graph_connections AS gc WHERE gc.id = graph_runs.connection_id AND gc.enabled = TRUE)
+        )
       ORDER BY CASE WHEN mode = 'live' THEN 0 ELSE 1 END, created_at ASC
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -373,6 +371,10 @@ export async function hasDueRuns(projectId: string): Promise<boolean> {
           (status = 'queued' AND (resume_at IS NULL OR resume_at <= NOW()))
           OR (status = 'waiting' AND (resume_at IS NULL OR resume_at <= NOW()))
           OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < NOW())
+        )
+        AND (
+          mode <> 'live'
+          OR EXISTS (SELECT 1 FROM graph_connections AS gc WHERE gc.id = graph_runs.connection_id AND gc.enabled = TRUE)
         )
     ) AS more
   ` as unknown as Array<{ more: boolean }>;

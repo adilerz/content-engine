@@ -39,6 +39,7 @@ export type GraphConnection = {
   name: string;
   description: string;
   enabled: boolean;
+  delivery_mode: "manual" | "auto";
   nodes: GraphNode[];
   edges: GraphEdge[];
   issues: string[];

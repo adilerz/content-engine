@@ -55,7 +55,7 @@ const PURGE_AGES = [
 
 const CATS: { key: Cat; label: string; short: string; statuses: string[]; empty: string }[] = [
   { key: "review", label: "برای بررسی", short: "بررسی", statuses: ["pending_review"], empty: "خبری منتظر تصمیم تو نیست." },
-  { key: "working", label: "در پردازش", short: "پردازش", statuses: ["processing", "discovered", "processing_failed", "review_sending"], empty: "هیچ خبری در حال پردازش نیست." },
+  { key: "working", label: "در پردازش", short: "پردازش", statuses: ["processing", "discovered", "processing_failed", "review_sending", "unassigned"], empty: "هیچ خبری در حال پردازش نیست." },
   { key: "queued", label: "در صف انتشار", short: "صف", statuses: ["scheduled", "publishing"], empty: "صف انتشار خالی است." },
   { key: "published", label: "منتشرشده", short: "منتشر", statuses: ["published"], empty: "هنوز خبری منتشر نشده است." },
   { key: "archive", label: "بایگانی", short: "بایگانی", statuses: ["rejected", "filtered", "superseded"], empty: "بایگانی خالی است." }
@@ -81,6 +81,7 @@ const STATUS_LABELS: Record<string, string> = {
   review_sending: "در حال آماده‌سازی",
   publishing: "در حال انتشار",
   processing: "در حال پردازش",
+  unassigned: "بدون Connection",
   superseded: "جایگزین شد"
 };
 const statusLabel = (status: string) => STATUS_LABELS[status] || status;
@@ -90,6 +91,7 @@ function toneOf(status: string): Tone {
   if (status === "pending_review") return "warn";
   if (status === "rejected" || status === "processing_failed") return "err";
   if (["publishing", "processing", "review_sending", "scheduled", "discovered"].includes(status)) return "info";
+  if (status === "unassigned") return "warn";
   return "neutral";
 }
 
@@ -231,7 +233,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
   }, [articles]);
 
   const attention = useMemo(
-    () => articles.filter((article) => article.status === "processing_failed" || article.status === "review_sending").length,
+    () => articles.filter((article) => ["processing_failed", "review_sending", "unassigned"].includes(article.status)).length,
     [articles]
   );
 

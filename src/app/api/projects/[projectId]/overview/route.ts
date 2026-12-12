@@ -1,5 +1,5 @@
 import { authorizeProject } from "@/lib/workspaces";
-import { loadPipeline } from "@/lib/pipeline";
+import { loadOverview } from "@/lib/overview";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,11 +15,11 @@ export async function GET(request: Request, context: { params: Promise<{ project
   const { projectId } = await context.params;
   try {
     if (!(await authorizeProject(request, "queue.view", projectId))) return fail("Unauthorized", 401);
-    const snapshot = await loadPipeline(projectId);
+    const snapshot = await loadOverview(projectId);
     if (!snapshot) return fail("پروژه پیدا نشد.", 404);
     return Response.json(snapshot, { headers: NO_STORE });
   } catch (error) {
-    console.error("Pipeline snapshot failed:", error instanceof Error ? error.message : error);
-    return fail("بارگذاری وضعیت زنده انجام نشد.", 500);
+    console.error("Overview snapshot failed:", error instanceof Error ? error.message : error);
+    return fail("بارگذاری نمای کلی انجام نشد.", 500);
   }
 }

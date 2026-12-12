@@ -7,6 +7,7 @@ import { sanitizeRuntime } from "@/lib/workflow/node-config";
 import { getHandler } from "@/lib/workflow/registry";
 import { hasErrors, validateGraph, type ValidationRefs } from "@/lib/workflow/validate";
 import { asObject } from "@/lib/workflow/util";
+import { findOwnershipConflicts, ownershipMessage } from "@/lib/workflow/ownership";
 import { WorkflowError, type Branch, type Cfg, type FlatEdge, type FlatGraph, type FlatNode, type Issue } from "@/lib/workflow/types";
 
 type Row = Record<string, unknown>;
@@ -228,6 +229,12 @@ export async function publishConnection(projectId: string, connectionId: string,
     const first = issues.find((issue) => issue.level === "error");
     throw new WorkflowError(`انتشار ممکن نیست: ${first?.message || "گراف نامعتبر است."}`, 422, issues);
   }
+  const ownConflicts = await findOwnershipConflicts(
+    projectId,
+    connectionId,
+    graph.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string)
+  );
+  if (ownConflicts.length) throw new WorkflowError(ownershipMessage(ownConflicts), 409);
   const hash = graphHash(graph);
   const current = await sql`
     SELECT v.hash FROM graph_connections c INNER JOIN graph_versions v ON v.id = c.published_version_id
@@ -257,7 +264,14 @@ export async function rollbackConnection(projectId: string, connectionId: string
     SELECT id, snapshot FROM graph_versions WHERE id = ${versionId} AND connection_id = ${connectionId} AND project_id = ${projectId} LIMIT 1
   ` as unknown as Row[];
   if (!rows[0]) throw new WorkflowError("نسخه پیدا نشد.", 404);
-  const issues = validateGraph(asGraph(rows[0].snapshot), await buildRefs(projectId));
+  const snapshot = asGraph(rows[0].snapshot);
+  const issues = validateGraph(snapshot, await buildRefs(projectId));
+  const rollbackConflicts = await findOwnershipConflicts(
+    projectId,
+    connectionId,
+    snapshot.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string)
+  );
+  if (rollbackConflicts.length) throw new WorkflowError(ownershipMessage(rollbackConflicts), 409);
   if (hasErrors(issues)) {
     const first = issues.find((issue) => issue.level === "error");
     throw new WorkflowError(`بازگشت به این نسخه ممکن نیست: ${first?.message || "نسخه دیگر معتبر نیست."}`, 422, issues);
@@ -594,4 +608,28 @@ export async function purgeWorkflowHistory(projectId: string, days: number): Pro
     DELETE FROM article_workflow_targets
     WHERE project_id = ${projectId} AND article_id NOT IN (SELECT id FROM articles WHERE project_id = ${projectId})
   `;
+}
+
+export async function latestSampleForConnection(projectId: string, connectionId: string) {
+  await ensureWorkflowSchema();
+  const graph = await loadDraftGraph(projectId, connectionId, "draft");
+  const sourceIds = graph.nodes.filter((node) => node.kind === "source" && node.refId).map((node) => node.refId as string);
+  if (sourceIds.length === 0) throw new WorkflowError("این Connection منبعی ندارد.", 422);
+  const rows = await db()`
+    SELECT source_title, source_excerpt, link, image_url, origin_source_name
+    FROM articles
+    WHERE project_id = ${projectId}
+      AND origin_source_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(sourceIds)}::jsonb))
+    ORDER BY COALESCE(published_at, created_at) DESC
+    LIMIT 1
+  ` as unknown as Row[];
+  const row = rows[0];
+  if (!row) throw new WorkflowError("هنوز خبری از منابع این Connection دریافت نشده است؛ در پنل «اجرا و انتشار» نمونهٔ دستی وارد کن.", 404);
+  return {
+    title: String(row.source_title || ""),
+    excerpt: String(row.source_excerpt || ""),
+    link: String(row.link || ""),
+    imageUrl: row.image_url ? String(row.image_url) : "",
+    sourceName: String(row.origin_source_name || "")
+  };
 }

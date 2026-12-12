@@ -11,6 +11,7 @@ import {
   getRunDetail,
   inspectConnection,
   listRuns,
+  latestSampleForConnection,
   listVariables,
   listVersions,
   pauseRun,
@@ -36,6 +37,7 @@ const ACTION_PERMISSIONS: Record<string, Permission> = {
   rollback: "rules.manage",
   duplicate: "rules.manage",
   test_run: "rules.manage",
+  quick_test: "rules.manage",
   run_cancel: "rules.manage",
   run_pause: "rules.manage",
   run_resume: "rules.manage",
@@ -146,6 +148,18 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           imageUrl: text(sample.imageUrl, 2000),
           sourceName: text(sample.sourceName, 200)
         }
+      });
+      await executeSpecificRun(projectId, id, 14_000);
+      const detail = await getRunDetail(projectId, id);
+      return Response.json({ ok: true, runId: id, ...detail }, { headers: NO_STORE });
+    }
+
+    if (action === "quick_test") {
+      const sample = await latestSampleForConnection(projectId, connectionId);
+      const id = await startTestRun(projectId, connectionId, access.id, {
+        source: payload.source === "published" ? "published" : "draft",
+        mock: payload.mock === true,
+        sample
       });
       await executeSpecificRun(projectId, id, 14_000);
       const detail = await getRunDetail(projectId, id);

@@ -111,7 +111,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
     return fail("بارگذاری صف خبرهای پروژه انجام نشد.", 500);
   }
 }
-const DELETABLE_STATUSES = ["published", "rejected", "filtered", "superseded", "processing_failed", "pending_review", "discovered"];
+const DELETABLE_STATUSES = ["published", "rejected", "filtered", "superseded", "processing_failed", "pending_review", "discovered", "unassigned"];
 const PURGE_SCOPES = new Map<string, string[]>([
   ["archive", ["rejected", "filtered", "superseded"]],
   ["published", ["published"]],

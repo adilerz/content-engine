@@ -7,7 +7,6 @@ import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { editArticleStatusMessage, editReviewMessage, escapeHtml, telegramRequest } from "@/lib/telegram";
 
 const DEFAULT_PROJECT_ID = "content-engine";
-type Routing = { ruleCount: number; auto: boolean; destinationIds: string[] };
 type DestinationState = {
   id: string;
   hourly_limit: number | null;
@@ -92,42 +91,6 @@ export async function ensureDefaultDestination(projectId = DEFAULT_PROJECT_ID): 
   `;
 }
 
-export async function resolveRouting(sourceId: string | null, projectId = DEFAULT_PROJECT_ID): Promise<Routing> {
-  await ensureDefaultDestination(projectId);
-  const rules = await db()`
-    SELECT r.id, r.mode,
-           COALESCE((
-             SELECT json_agg(d.id)
-             FROM rule_destinations rd
-             INNER JOIN destinations d
-               ON d.id = rd.destination_id
-              AND d.project_id = rd.project_id
-              AND d.project_id = ${projectId}
-              AND d.enabled = TRUE
-             WHERE rd.rule_id = r.id AND rd.project_id = ${projectId}
-           ), '[]'::json) AS destination_ids
-    FROM publish_rules r
-    WHERE r.project_id = ${projectId}
-      AND r.enabled = TRUE AND r.mode <> 'paused'
-      AND (
-        r.all_sources = TRUE
-        OR EXISTS (
-          SELECT 1 FROM rule_sources rs
-          WHERE rs.rule_id = r.id AND rs.project_id = ${projectId}
-            AND rs.source_id = ${sourceId}::text
-        )
-      )
-  ` as unknown as Array<{ id: string; mode: string; destination_ids: unknown }>;
-
-  const destinationIds = [...new Set(rules.flatMap((rule) =>
-    Array.isArray(rule.destination_ids) ? rule.destination_ids.map(String) : []
-  ))];
-  const autoEnabled = await readSwitch("auto_publish_enabled", false, projectId);
-  const killSwitch = await readSwitch("global_kill_switch", true, projectId);
-  const auto = rules.length > 0 && rules.every((rule) => rule.mode === "auto") && autoEnabled && !killSwitch;
-  return { ruleCount: rules.length, auto, destinationIds };
-}
-
 export async function enqueueArticle(
   articleId: string,
   origin: "manual" | "auto",
@@ -156,21 +119,10 @@ export async function enqueueArticle(
   const stored = await sql`
     SELECT destination_id, bot_id FROM article_workflow_targets WHERE article_id = ${articleId} AND project_id = ${projectId}
   ` as unknown as Array<{ destination_id: string; bot_id: string }>;
-  let targets: Array<{ destination_id: string; bot_id: string }> = stored.map((row) => ({ destination_id: row.destination_id, bot_id: row.bot_id || "" }));
-
+  const targets = stored.map((row) => ({ destination_id: row.destination_id, bot_id: row.bot_id || "" }));
   if (targets.length === 0) {
-    const routing = await resolveRouting(article.origin_source_id, projectId);
-    let destinationIds = routing.destinationIds;
-    if (destinationIds.length === 0) {
-      const defaults = await sql`
-        SELECT id FROM destinations
-        WHERE project_id = ${projectId} AND enabled = TRUE AND is_default = TRUE
-      ` as unknown as Array<{ id: string }>;
-      destinationIds = defaults.map((row) => row.id);
-    }
-    targets = destinationIds.map((id) => ({ destination_id: id, bot_id: "" }));
+    throw new Error("برای این خبر هیچ مقصدی از طرف Connection ثبت نشده است؛ آن را رد کن یا از طریق Connection مربوط دوباره پردازش کن.");
   }
-  if (targets.length === 0) throw new Error("هیچ مقصد فعالی برای انتشار در این پروژه تعریف نشده است.");
 
   const rows = await sql`
     WITH moved AS (
@@ -318,7 +270,6 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
       SET status = 'failed', error_message = 'Recovered an interrupted delivery attempt.', updated_at = NOW()
       WHERE project_id = ${projectId} AND status = 'sending' AND updated_at < NOW() - INTERVAL '5 minutes'
     `;
-    const killSwitch = await readSwitch("global_kill_switch", true, projectId);
     const stateRows = await sql`
       SELECT d.id, d.hourly_limit, d.daily_limit, d.min_gap_minutes,
              d.window_start_hour, d.window_end_hour, d.allowed_days,
@@ -356,7 +307,6 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
           OR (del.status = 'failed' AND del.updated_at <= NOW() - make_interval(mins => LEAST(60, POWER(2, LEAST(del.attempts, 6))::int)))
         )
         AND (${articleId}::text IS NULL OR del.article_id = ${articleId}::text)
-        AND (${killSwitch}::boolean = FALSE OR del.origin <> 'auto')
       ORDER BY del.queued_at ASC, del.created_at ASC
       LIMIT 80
     ` as unknown as Candidate[];
