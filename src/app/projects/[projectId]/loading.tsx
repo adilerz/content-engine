@@ -1,4 +1,4 @@
-import { PageSkeleton } from "@/components/ui";
+import { PageSkeleton } from "@/components/loading";
 
 export default function Loading() {
   return <PageSkeleton />;

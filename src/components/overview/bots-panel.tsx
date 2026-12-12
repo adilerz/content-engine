@@ -3,11 +3,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "@/components/icons";
-import { Badge, Modal } from "@/components/ui";
+import { Badge, Modal, useConfirm } from "@/components/ui";
 import { TONE } from "./graph-canvas";
 import { STATUS_LABEL, type BotRole, type GraphBot, type Snapshot } from "@/lib/graph-types";
 
 type Act = (action: string, values?: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+type Filter = "all" | BotRole;
 
 type Form = {
   id: string;
@@ -49,12 +50,18 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
   onClose: () => void;
   onAct: Act;
 }) {
+  const { ask, dialog } = useConfirm();
   const [form, setForm] = useState<Form>(EMPTY);
   const [formOpen, setFormOpen] = useState(false);
+  const [filter, setFilter] = useState<Filter>("all");
   const [testUrl, setTestUrl] = useState("");
   const [testBot, setTestBot] = useState("");
   const [testResult, setTestResult] = useState("");
+  const [checking, setChecking] = useState(false);
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((current) => ({ ...current, [key]: value }));
+
+  const visible = data.bots.filter((bot) => filter === "all" || bot.role === filter);
+  const external = data.bots.filter((bot) => !bot.system);
 
   function edit(bot: GraphBot) {
     const c = bot.config;
@@ -104,20 +111,57 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
   }
 
   async function test() {
+    setTestResult("");
     const result = await onAct("test_downloader", { botId: testBot, url: testUrl });
     const run = result?.run as { ok: boolean; reason: string; verified: boolean } | undefined;
     if (run) setTestResult(run.ok ? `موفق${run.verified ? " و تطبیق داده شد" : ""}. ${run.reason}` : run.reason);
   }
 
+  async function checkAll() {
+    setChecking(true);
+    try {
+      for (const bot of external) await onAct("check_bot", { botId: bot.id });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function remove(bot: GraphBot) {
+    const confirmed = await ask({
+      title: `Bot «${bot.name}» حذف شود؟`,
+      description: bot.usage > 0
+        ? `این Bot در ${bot.usage.toLocaleString("fa-IR")} مرحله استفاده شده و تا برداشتن آن‌ها حذف نمی‌شود.`
+        : "توکن و تنظیمات این Bot برای همیشه حذف می‌شود.",
+      confirmLabel: "حذف Bot",
+      danger: true
+    });
+    if (confirmed) await onAct("delete_bot", { botId: bot.id });
+  }
+
   return (
     <>
       <Modal open={open && !formOpen} onClose={onClose} size="lg" title="Botها" description="Botها مستقل از Connection ثبت می‌شوند و هر Connection می‌تواند از آن‌ها استفاده کند.">
+        <div className="ov-inline" style={{ alignItems: "center", marginBottom: 12 }}>
+          <div className="ce-seg" role="tablist" aria-label="نقش Bot">
+            <button type="button" role="tab" aria-selected={filter === "all"} onClick={() => setFilter("all")}>همه ({data.bots.length.toLocaleString("fa-IR")})</button>
+            <button type="button" role="tab" aria-selected={filter === "publisher"} onClick={() => setFilter("publisher")}>انتشار</button>
+            <button type="button" role="tab" aria-selected={filter === "downloader"} onClick={() => setFilter("downloader")}>Downloader</button>
+          </div>
+          {canManage && external.length > 0 && (
+            <button type="button" className="ce-btn ce-btn-sm" disabled={busy || checking} onClick={() => void checkAll()}>
+              {checking ? <span className="ce-spin" /> : <Icon name="refresh" size={13} />}
+              بررسی همه
+            </button>
+          )}
+        </div>
+
         <div className="ov-picks">
-          {data.bots.map((bot) => (
+          {visible.map((bot) => (
             <div className="ov-row" style={{ display: "grid", gap: 8 }} key={bot.id}>
               <div className="ov-inline" style={{ alignItems: "center" }}>
                 <b style={{ flex: "2 1 160px" }}>{bot.name}</b>
                 <Badge tone="info">{bot.role === "publisher" ? "انتشار" : "Downloader"}</Badge>
+                {!bot.enabled && <Badge tone="neutral">غیرفعال</Badge>}
                 <Badge tone={TONE[bot.health.status]} dot>{STATUS_LABEL[bot.health.status]}</Badge>
               </div>
               <span className="ce-help" style={{ whiteSpace: "normal" }}>
@@ -125,14 +169,15 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
               </span>
               {canManage && !bot.system && (
                 <div className="ov-inline">
-                  <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void onAct("check_bot", { botId: bot.id })}>بررسی</button>
+                  <button type="button" className="ce-btn ce-btn-sm" disabled={busy || checking} onClick={() => void onAct("check_bot", { botId: bot.id })}>بررسی</button>
                   <button type="button" className="ce-btn ce-btn-sm" onClick={() => edit(bot)}><Icon name="edit" size={13} />ویرایش</button>
-                  {bot.role === "downloader" && <button type="button" className="ce-btn ce-btn-sm" onClick={() => setTestBot(bot.id)}>آزمایش</button>}
-                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void onAct("delete_bot", { botId: bot.id })}><Icon name="trash" size={13} /></button>
+                  {bot.role === "downloader" && <button type="button" className="ce-btn ce-btn-sm" onClick={() => { setTestBot(bot.id); setTestResult(""); }}>آزمایش</button>}
+                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void remove(bot)} aria-label="حذف"><Icon name="trash" size={13} /></button>
                 </div>
               )}
             </div>
           ))}
+          {visible.length === 0 && <p className="ce-help">Botی از این نوع ثبت نشده است.</p>}
         </div>
 
         {testBot && (
@@ -146,6 +191,14 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
             {testResult && <p className="ce-help">{testResult}</p>}
           </div>
         )}
+
+        <div className="ov-sec">
+          <h4>راهنمای راه‌اندازی</h4>
+          <p className="ce-help">
+            Bot انتشار: توکن را از BotFather بگیر، Bot را در کانال مقصد ادمین کن و مجوز «ارسال پیام» بده؛ سپس در مرحلهٔ «مقصد» آن را انتخاب کن و «بررسی سلامت» را بزن.
+            Bot پیش‌فرض سیستم از TELEGRAM_BOT_TOKEN استفاده می‌کند و نیازی به ثبت ندارد.
+          </p>
+        </div>
 
         {canManage && (
           <div className="ce-actions">
@@ -194,7 +247,7 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
 
           {form.role === "downloader" && (
             <>
-              <p className="ce-help">Bot API تلگرام اجازه‌ی گفتگوی مستقیم بات با بات دیگر را نمی‌دهد؛ بنابراین Downloader فقط از طریق API/HTTP خود سرویس متصل می‌شود.</p>
+              <p className="ce-help">Bot API تلگرام اجازهٔ گفتگوی مستقیم بات با بات دیگر را نمی‌دهد؛ بنابراین Downloader فقط از طریق API/HTTP خود سرویس متصل می‌شود.</p>
               <label className="ce-field">
                 <span className="ce-label">Endpoint (HTTPS)</span>
                 <input className="ce-input" dir="ltr" value={form.endpoint} onChange={(e) => set("endpoint", e.target.value)} placeholder="https://downloader.example.com/api/resolve" required />
@@ -238,6 +291,7 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
           <label className="ce-check"><input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />Bot فعال باشد</label>
         </div>
       </Modal>
+      {dialog}
     </>
   );
 }

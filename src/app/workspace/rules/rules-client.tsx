@@ -172,7 +172,7 @@ export function WorkspaceRulesClient() {
             </div>
             <span className="ws-setup-counter">{fa(rules.length)} قانون</span>
           </div>
-          {loading ? <div className="ws-skeleton"><i/><i/><i/></div> : rules.length === 0 ? <div className="ws-empty"><b>هنوز قانونی ثبت نشده است</b></div> : (
+          {loading && rules.length === 0 ? <div className="ws-skeleton"><i/><i/><i/></div> : rules.length === 0 ? <div className="ws-empty"><b>هنوز قانونی ثبت نشده است</b></div> : (
             <div className="ws-member-table">
               {rules.map((item) => (
                 <div className="ws-member-row" key={item.id}>

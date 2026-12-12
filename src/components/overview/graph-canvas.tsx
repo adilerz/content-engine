@@ -12,6 +12,7 @@ import {
   type HealthStatus,
   type Snapshot
 } from "@/lib/graph-types";
+import type { NodeStat } from "@/lib/pipeline";
 
 export const TONE: Record<HealthStatus, Tone> = {
   ok: "ok",
@@ -22,6 +23,7 @@ export const TONE: Record<HealthStatus, Tone> = {
 };
 
 const BRANCH_LABEL = { pass: "عبور", fail: "رد", always: "" } as const;
+const fa = (value: number) => value.toLocaleString("fa-IR");
 
 function Markers() {
   return (
@@ -35,11 +37,12 @@ function Markers() {
   );
 }
 
-export function GraphCanvas({ connection, selectedId, zoom, canEdit, onSelect, onAdd }: {
+export function GraphCanvas({ connection, selectedId, zoom, canEdit, stats, onSelect, onAdd }: {
   connection: GraphConnection;
   selectedId: string;
   zoom: number;
   canEdit: boolean;
+  stats?: Record<string, NodeStat>;
   onSelect: (id: string) => void;
   onAdd: (parentId: string | null) => void;
 }) {
@@ -106,6 +109,8 @@ export function GraphCanvas({ connection, selectedId, zoom, canEdit, onSelect, o
             if (!node) return null;
             const meta = KIND_META[node.kind];
             const canExtend = canEdit && meta.next.length > 0 && item.hasChild;
+            const stat = stats?.[node.id];
+            const total = stat ? stat.ok + stat.failed + stat.skipped + stat.running : 0;
             return (
               <div key={item.key}>
                 <button
@@ -117,6 +122,14 @@ export function GraphCanvas({ connection, selectedId, zoom, canEdit, onSelect, o
                   onClick={() => onSelect(node.id)}
                   title={node.health.detail}
                 >
+                  {stat && total > 0 && (
+                    <span className="ov-node-stat" title={`۲۴ ساعت اخیر${stat.avgMs ? ` · میانگین ${fa(stat.avgMs)}ms` : ""}`}>
+                      {stat.ok > 0 && <b data-tone="ok">✓ {fa(stat.ok)}</b>}
+                      {stat.failed > 0 && <b data-tone="err">✕ {fa(stat.failed)}</b>}
+                      {stat.running > 0 && <b data-tone="info">● {fa(stat.running)}</b>}
+                      {stat.skipped > 0 && <b data-tone="neutral">↷ {fa(stat.skipped)}</b>}
+                    </span>
+                  )}
                   <span className="ov-node-icon"><Icon name={meta.icon} size={18} /></span>
                   <span className="ov-node-text"><b>{node.name}</b><small>{meta.label}</small></span>
                   <i className="ov-dot" data-status={node.health.status} />

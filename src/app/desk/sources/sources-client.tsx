@@ -269,7 +269,7 @@ export function SourcesClient() {
         </div>
 
         <Card title="فهرست منابع" description={`${fa(activeSources.length)} منبع فعال یا قابل مدیریت`} flush>
-          {loading ? (
+          {loading && sources.length === 0 ? (
             <Skeleton rows={3} />
           ) : activeSources.length === 0 ? (
             <Empty title="هنوز منبعی ثبت نشده است" icon="rss">با افزودن اولین منبع RSS یا Atom، دریافت خبر شروع می‌شود.</Empty>

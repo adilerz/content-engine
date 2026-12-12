@@ -114,7 +114,7 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
   }
 
   if (telegramStatus === "outside") return <Gate />;
-  if (loading) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
+  if (loading && !project) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
 
   const canEdit = ["owner", "administrator"].includes(access?.role || "");
   return (

@@ -296,7 +296,7 @@ export function ModelsClient() {
             </button>
           }
         >
-          {loading ? (
+          {loading && connections.length === 0 ? (
             <Skeleton rows={2} />
           ) : connections.length === 0 ? (
             <Empty title="هنوز اتصالی ثبت نشده است" icon="key">برای شروع، یک API Key از ارائه‌دهندهٔ دلخواه اضافه کن.</Empty>
@@ -353,7 +353,7 @@ export function ModelsClient() {
             </button>
           }
         >
-          {loading ? (
+          {loading && profiles.length === 0 ? (
             <Skeleton rows={2} />
           ) : profiles.length === 0 ? (
             <Empty title="پروفایلی تعریف نشده است" icon="cpu">پس از ساخت یک اتصال، مدل و تنظیمات اجرا را اینجا تعریف کن.</Empty>

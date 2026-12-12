@@ -1,0 +1,48 @@
+/* ───────── Full-width pages (everything except the sidebar) ───────── */
+.ce-app main.ce-content .ce-page { width: 100%; max-width: none; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 48px; }
+.ce-app main.ce-content .ws-members-main { width: 100%; max-width: none; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 48px; }
+.ce-app main.ce-content .ws-project-body { width: 100%; max-width: none; padding-inline: clamp(14px, 1.8vw, 28px); }
+.ce-app main.ce-content .np { width: 100%; max-width: none; padding: 20px clamp(14px, 1.8vw, 28px) 0; }
+.ce-app main.ce-content .ws-module-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.ce-app main.ce-content .ws-project-stats { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.ce-app main.ce-content .ws-loading { width: 100%; }
+.ce-app main.ce-content .ws-loading .ws-skeleton { width: min(100%, 720px); }
+
+/* Use the extra width: lists flow into two columns on wide screens */
+@media (min-width: 1360px) {
+  .ce-app main.ce-content .ce-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ce-app main.ce-content .ce-items > .ce-item { border-top: 1px solid var(--line); }
+  .ce-app main.ce-content .ce-items > .ce-item:nth-child(-n + 2) { border-top: 0; }
+  .ce-app main.ce-content .ce-items > .ce-item:nth-child(even) { border-inline-start: 1px solid var(--line); }
+  .ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) { grid-template-columns: minmax(0, 1fr) auto; row-gap: 12px; }
+  .ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .ce-app main.ce-content .ce-media-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+}
+
+/* Settings-style pages: two panels side by side */
+@media (min-width: 1100px) {
+  .ce-app main.ce-content .ws-members-main:has(> section:nth-of-type(2)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .ce-app main.ce-content .ws-members-main:has(> section:nth-of-type(2)) > :not(section) { grid-column: 1 / -1; }
+  .ce-app main.ce-content .ws-members-main:has(> section:nth-of-type(2)) .ws-member-add-panel { margin-top: 0; }
+  .ce-app main.ce-content .ws-members-main:has(> section:nth-of-type(2)) .ws-member-form { grid-template-columns: 1fr; }
+  .ce-app main.ce-content .np { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+  .ce-app main.ce-content .np > .np-title,
+  .ce-app main.ce-content .np > .np-steps,
+  .ce-app main.ce-content .np > .np-bar { grid-column: 1 / -1; }
+}
+
+/* ───────── Unified loading skeletons ───────── */
+.ld { display: grid; gap: 16px; width: 100%; padding: 20px clamp(14px, 1.8vw, 28px) 40px; animation: ce-enter 0.18s var(--ease); }
+.ld-board { padding: 0; }
+.ld-head { display: grid; gap: 8px; }
+.ld-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.ld-stats-6 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.ld-box { display: grid; gap: 10px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.ld-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr) minmax(0, 0.8fr); align-items: center; gap: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ld-lane { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1099px) { .ld-lane { grid-template-columns: minmax(0, 1fr); } .ld-row { grid-template-columns: minmax(0, 1fr); gap: 8px; } }

@@ -112,7 +112,7 @@ export function ProjectClient({ projectId }: { projectId: string }) {
   }
 
   if (telegramStatus === "outside") return <Gate />;
-  if (loading) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
+  if (loading && !project) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
   if (!project) return <main className="ws-project-missing" dir="rtl"><b>پروژه در دسترس نیست</b><p>{error || "این پروژه وجود ندارد یا دسترسی آن برای حساب تو فعال نیست."}</p><Link href="/">بازگشت به پروژه‌ها</Link></main>;
 
   const isManager = access?.role === "owner" || access?.role === "administrator";

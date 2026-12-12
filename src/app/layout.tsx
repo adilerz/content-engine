@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import Script from "next/script";
 import { TelegramProvider } from "@/lib/use-telegram";
 import "./globals.css";
+import "@/styles/layout.css";
 
 const vazirmatn = localFont({
   src: "../../public/fonts/Vazirmatn-UI.woff2",
