@@ -95,11 +95,13 @@ export async function GET(request: Request, context: { params: Promise<{ project
     ]);
     const settingRows = await sql`
       SELECT setting_key, value FROM project_settings
-      WHERE project_id = ${projectId} AND setting_key IN ('review_chat_id', 'auto_publish_enabled', 'global_kill_switch')
+      WHERE project_id = ${projectId} AND setting_key IN ('review_chat_id', 'review_extra_chat_ids', 'auto_publish_enabled', 'global_kill_switch')
     ` as unknown as Array<{ setting_key: string; value: unknown }>;
     const setting = (key: string): unknown => settingRows.find((row) => row.setting_key === key)?.value;
     const reviewValue = setting("review_chat_id");
     const reviewChatId = typeof reviewValue === "string" ? reviewValue : "";
+    const extraValue = setting("review_extra_chat_ids");
+    const reviewExtraChatIds = Array.isArray(extraValue) ? extraValue.filter((item): item is string => typeof item === "string") : [];
     return Response.json({
       ok: true,
       me: { id: access.id, role: access.role, permissions: permissionsFor(access.role) },
@@ -109,6 +111,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
         autoPublishEnabled: await readSwitch("auto_publish_enabled", false, projectId),
         killSwitch: await readSwitch("global_kill_switch", true, projectId),
         reviewChatId,
+        reviewExtraChatIds,
         projectStatus: (projectRows[0] as { status?: string } | undefined)?.status || "setup",
         lastTickAt: (projectRows[0] as { last_tick_at?: string | null } | undefined)?.last_tick_at || null,
         lastMaintenanceAt: (projectRows[0] as { last_maintenance_at?: string | null } | undefined)?.last_maintenance_at || null
@@ -297,18 +300,29 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     if (action === "set_review_chat") {
       const chatId = text(payload.reviewChatId, 64);
       if (!validChatId(chatId)) return fail("شناسه چت بازبینی معتبر نیست. از شناسه عددی یا @username استفاده کن.");
-      try {
-        const inspected = await inspectChat(chatId);
-        if (!inspected.ok) return fail(inspected.reason || "ربات به چت بازبینی دسترسی لازم ندارد.", 409);
-      } catch (error) {
-        return fail(error instanceof Error ? error.message : "بررسی دسترسی ربات به چت ناموفق بود.", 502);
-      }
+      const extra = stringList(payload.extraReviewChatIds, 8).filter((item) => validChatId(item) && item !== chatId);
+      const targets = [chatId, ...extra];
+      const checks = await Promise.all(targets.map(async (target) => {
+        try {
+          const inspected = await inspectChat(target);
+          return inspected.ok ? "" : `${target}: ${inspected.reason || "ربات به این چت دسترسی لازم ندارد."}`;
+        } catch (error) {
+          return `${target}: ${error instanceof Error ? error.message : "بررسی دسترسی ربات ناموفق بود."}`;
+        }
+      }));
+      const problem = checks.find(Boolean);
+      if (problem) return fail(problem, 409);
       await sql`
         INSERT INTO project_settings (project_id, setting_key, value, updated_at)
         VALUES (${projectId}, 'review_chat_id', ${JSON.stringify(chatId)}::jsonb, NOW())
         ON CONFLICT (project_id, setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
       `;
-      await logActivity(access.id, "project.review_chat", chatId, "Review destination updated", projectId);
+      await sql`
+        INSERT INTO project_settings (project_id, setting_key, value, updated_at)
+        VALUES (${projectId}, 'review_extra_chat_ids', ${JSON.stringify(extra)}::jsonb, NOW())
+        ON CONFLICT (project_id, setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      `;
+      await logActivity(access.id, "project.review_chat", chatId, `${extra.length} extra`, projectId);
       return Response.json({ ok: true }, { headers: NO_STORE });
     }
 

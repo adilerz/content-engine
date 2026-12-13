@@ -1,5 +1,5 @@
-import { db } from "@/lib/db";
 import { ensureGraphSchema } from "@/lib/graph-schema";
+import { ensureSchema } from "@/lib/schema-runner";
 
 const STATEMENTS: string[] = [
   `ALTER TABLE graph_connections ADD COLUMN IF NOT EXISTS published_version_id TEXT`,
@@ -85,25 +85,7 @@ const STATEMENTS: string[] = [
   )`
 ];
 
-let ready: Promise<void> | null = null;
 
 export function ensureWorkflowSchema(): Promise<void> {
-  if (!ready) {
-    ready = (async () => {
-      await ensureGraphSchema();
-      const sql = db();
-      for (const statement of STATEMENTS) {
-        try {
-          await sql.query(statement, []);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "";
-          if (!/already exists|duplicate key/i.test(message)) throw error;
-        }
-      }
-    })().catch((error) => {
-      ready = null;
-      throw error;
-    });
-  }
-  return ready;
+  return ensureSchema("workflow", STATEMENTS, ensureGraphSchema);
 }

@@ -8,11 +8,12 @@ export type TelegramWebApp = {
   initData: string;
   platform?: string;
   version?: string;
+  isFullscreen?: boolean;
   isVersionAtLeast?: (version: string) => boolean;
   ready: () => void;
   expand: () => void;
   requestFullscreen?: () => void;
-  isFullscreen?: boolean;
+  onEvent?: (event: string, callback: () => void) => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
   disableVerticalSwipes?: () => void;
@@ -45,7 +46,22 @@ const TelegramContext = createContext<TelegramState>({ initData: "", status: "co
 
 let configured = false;
 
-/** The Mini App chrome is configured exactly once per page load, not per screen. */
+function mark(webApp: TelegramWebApp) {
+  const root = document.documentElement;
+  root.dataset.tgFullscreen = webApp.isFullscreen ? "true" : "false";
+  root.dataset.tgPlatform = webApp.platform || "unknown";
+}
+
+function goFullscreen(webApp: TelegramWebApp) {
+  if (webApp.isFullscreen) return;
+  if (webApp.isVersionAtLeast && !webApp.isVersionAtLeast("8.0")) return;
+  try {
+    webApp.requestFullscreen?.();
+  } catch {
+    webApp.expand();
+  }
+}
+
 function configure(webApp: TelegramWebApp) {
   if (configured) return;
   configured = true;
@@ -54,14 +70,18 @@ function configure(webApp: TelegramWebApp) {
   webApp.disableVerticalSwipes?.();
   webApp.setHeaderColor?.(BACKGROUND);
   webApp.setBackgroundColor?.(BACKGROUND);
-  const supportsFullscreen = webApp.isVersionAtLeast ? webApp.isVersionAtLeast("8.0") : true;
-  if (supportsFullscreen) {
-    try {
-      webApp.requestFullscreen?.();
-    } catch {
-      webApp.expand();
-    }
-  }
+  webApp.onEvent?.("fullscreenChanged", () => mark(webApp));
+  webApp.onEvent?.("fullscreenFailed", () => {
+    mark(webApp);
+    webApp.expand();
+  });
+  goFullscreen(webApp);
+  mark(webApp);
+  const retry = () => {
+    goFullscreen(webApp);
+    window.setTimeout(() => mark(webApp), 400);
+  };
+  window.addEventListener("pointerdown", retry, { once: true });
 }
 
 export function TelegramProvider({ children }: { children: ReactNode }) {

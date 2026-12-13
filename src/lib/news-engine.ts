@@ -12,6 +12,7 @@ import { dispatchDeliveries } from "@/lib/publisher";
 import { findPublishedWorkflow, purgeWorkflowHistory } from "@/lib/workflow/store";
 import { startLiveRunForArticle, tickWorkflows } from "@/lib/workflow/executor";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
+import { sendReviewMirrors } from "@/lib/review-mirrors";
 
 type NewsSource = {
   id: string;
@@ -751,7 +752,7 @@ async function sendSourceReviewMessage(projectId: string, articleId: string, sou
   const modeNotice = input.aiMode === "gemini"
     ? ""
     : "\n\n<i>AI فعال نیست؛ متن فعلی از فید منبع آمده. برای ویرایش، روی همین پیام Reply کن و متن جایگزین را بفرست.</i>";
-  return telegramRequest<{ message_id: number; chat: { id: number } }>("sendMessage", {
+  const payload = {
     chat_id: chatId,
     text: [
       `<b>${escapeHtml(projectName)} · ${escapeHtml(sourceName)}</b>`,
@@ -768,7 +769,12 @@ async function sendSourceReviewMessage(projectId: string, articleId: string, sou
         { text: "🗑 رد خبر", callback_data: `reject:${articleId}` }
       ]]
     }
-  }, 7_000);
+  };
+  const primary = await telegramRequest<{ message_id: number; chat: { id: number } }>("sendMessage", payload, 7_000);
+  await sendReviewMirrors(projectId, articleId, [chatId, String(primary.chat.id)], payload).catch((error) => {
+    console.error("Review mirrors failed:", error instanceof Error ? error.message : error);
+  });
+  return primary;
 }
 
 async function hasDueQueueItem(projectId = "content-engine"): Promise<boolean> {

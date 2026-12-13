@@ -64,3 +64,28 @@ button.cv-issue { cursor: pointer; }
 .cv-orphan b { flex: 1 1 200px; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .cv-orphan span { color: var(--fg-3); }
 .cv-empty { padding: 36px 20px; color: var(--fg-3); font-size: 14px; text-align: center; }
+
+.cv-list { overflow: hidden; overflow: clip; }
+.cv-row[data-state="ok"] { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ok) 70%, transparent); }
+.cv-row[data-state="err"] { background: color-mix(in srgb, var(--err) 6%, transparent); }
+.cv-row[data-state="draft"] { background: color-mix(in srgb, var(--warn) 4%, transparent); }
+.cv-chip[data-health="ok"] { border-color: color-mix(in srgb, var(--ok) 38%, transparent); }
+.cv-chip[data-health="warn"], .cv-chip[data-health="incomplete"] { border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: color-mix(in srgb, var(--warn) 9%, var(--surface-2)); }
+.cv-chip[data-health="error"] { border-color: color-mix(in srgb, var(--err) 65%, transparent); background: color-mix(in srgb, var(--err) 12%, var(--surface-2)); color: var(--fg); }
+.cv-chip[data-health="unknown"] { border-style: dashed; }
+.ov-edge-warn { stroke: var(--warn); stroke-dasharray: 5 6; }
+.ov-arrow-warn { fill: var(--warn); }
+
+.cg { display: grid; gap: 14px; padding: 18px 20px; border: 1px solid var(--line-2); border-radius: 16px; background: var(--surface); }
+.cg h2 { font-size: 15.5px; font-weight: 650; }
+.cg p { color: var(--fg-2); font-size: 13.5px; line-height: 1.9; }
+.cg-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.cg-step { display: grid; align-content: start; gap: 6px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface-2); }
+.cg-step[data-done="true"] { border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.cg-step b { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.cg-step small { color: var(--fg-3); font-size: 12.5px; line-height: 1.8; }
+.cg-num { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border: 1px solid var(--line-3); border-radius: 50%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cg-step[data-done="true"] .cg-num { border-color: var(--ok); color: var(--ok); }
+.cg-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--fg-2); font-size: 13px; }
+.cg-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.qc-list { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; }

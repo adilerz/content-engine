@@ -12,14 +12,20 @@ export type ProjectAccess = {
   workspaceRole: Role | null;
 };
 
+const ACCESS_TTL_MS = 10_000;
+const accessCache = new Map<string, { at: number; value: ProjectAccess | null }>();
+const accessInflight = new Map<string, Promise<ProjectAccess | null>>();
+
 export function projectIdFromRequest(request: Request): string {
   const value = request.headers.get("x-project-id")?.trim();
   return value && /^[a-z0-9][a-z0-9-]{2,79}$/i.test(value) ? value : DEFAULT_PROJECT_ID;
 }
 
-export async function resolveProjectAccess(userId: number, projectId: string): Promise<ProjectAccess | null> {
-  // The three lookups are independent, so they run concurrently instead of
-  // as three sequential Neon round trips on every API request.
+export function invalidateAccessCache(): void {
+  accessCache.clear();
+}
+
+async function loadProjectAccess(userId: number, projectId: string): Promise<ProjectAccess | null> {
   const [projectRows, workspaceAdmin, memberRows] = await Promise.all([
     db()`
       SELECT id, created_by, status
@@ -61,6 +67,25 @@ export async function resolveProjectAccess(userId: number, projectId: string): P
   }
 
   return null;
+}
+
+export async function resolveProjectAccess(userId: number, projectId: string): Promise<ProjectAccess | null> {
+  const key = `${userId}:${projectId}`;
+  const hit = accessCache.get(key);
+  if (hit && Date.now() - hit.at < ACCESS_TTL_MS) return hit.value;
+  const running = accessInflight.get(key);
+  if (running) return running;
+  const job = loadProjectAccess(userId, projectId)
+    .then((value) => {
+      if (accessCache.size > 500) accessCache.clear();
+      accessCache.set(key, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => {
+      accessInflight.delete(key);
+    });
+  accessInflight.set(key, job);
+  return job;
 }
 
 export async function authorizeProject(

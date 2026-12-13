@@ -4,6 +4,7 @@ import { config } from "@/lib/config";
 import { resolveBotToken, telegramCall } from "@/lib/bots";
 import { sendMedia } from "@/lib/media";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
+import { closeReviewMirrors } from "@/lib/review-mirrors";
 import { editArticleStatusMessage, editReviewMessage, escapeHtml, telegramRequest } from "@/lib/telegram";
 
 const DEFAULT_PROJECT_ID = "content-engine";
@@ -159,6 +160,11 @@ export async function enqueueArticle(
       console.error("Could not update the review message:", error instanceof Error ? error.message : error);
     }
   }
+  try {
+    await closeReviewMirrors(articleId, `⏳ <b>خبر در صف انتشار قرار گرفت</b>\n\n${escapeHtml(article.title)}`);
+  } catch (error) {
+    console.error("Could not close mirrored review messages:", error instanceof Error ? error.message : error);
+  }
   return rows.length;
 }
 
@@ -265,6 +271,8 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
   let failed = 0;
   const touched = new Set<string>();
   try {
+    const statusRows = await sql`SELECT status FROM workspace_projects WHERE id = ${projectId} LIMIT 1` as unknown as Array<{ status: string }>;
+    if (statusRows[0]?.status !== "active") return { sent: 0, failed: 0, skipped: true, more: false };
     await sql`
       UPDATE article_deliveries
       SET status = 'failed', error_message = 'Recovered an interrupted delivery attempt.', updated_at = NOW()

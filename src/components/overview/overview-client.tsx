@@ -22,14 +22,20 @@ import {
   type Snapshot
 } from "@/lib/graph-types";
 import type { OverviewConnection, OverviewSnapshot, OverviewSource } from "@/lib/overview";
-import { GraphCanvas, TONE } from "./graph-canvas";
-import { AddStepModal } from "./add-step";
-import { NodePanel } from "./node-panel";
-import { BotsPanel } from "./bots-panel";
-import { WorkflowPanel } from "./workflow-panel";
+import dynamic from "next/dynamic";
+import { TONE } from "./tone";
+import { ConnectionGuide } from "./connection-guide";
+import type { QuickValues } from "./quick-connect";
 import "./overview.css";
 import "./pipeline.css";
 import "./connections.css";
+
+const GraphCanvas = dynamic(() => import("./graph-canvas").then((module) => module.GraphCanvas), { ssr: false, loading: () => <BoardSkeleton /> });
+const AddStepModal = dynamic(() => import("./add-step").then((module) => module.AddStepModal), { ssr: false });
+const NodePanel = dynamic(() => import("./node-panel").then((module) => module.NodePanel), { ssr: false });
+const BotsPanel = dynamic(() => import("./bots-panel").then((module) => module.BotsPanel), { ssr: false });
+const WorkflowPanel = dynamic(() => import("./workflow-panel").then((module) => module.WorkflowPanel), { ssr: false });
+const QuickConnect = dynamic(() => import("./quick-connect").then((module) => module.QuickConnect), { ssr: false });
 
 type Result = Record<string, unknown> & { ok: boolean };
 type ConnectionForm = { id: string; name: string; description: string };
@@ -110,6 +116,8 @@ export function OverviewClient({ projectId }: { projectId: string }) {
   const [testFor, setTestFor] = useState<string | null>(null);
   const [testSource, setTestSource] = useState<"draft" | "published">("published");
   const [testMock, setTestMock] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const base = `/api/projects/${encodeURIComponent(projectId)}`;
   const endpoint = `${base}/graph`;
@@ -273,9 +281,82 @@ export function OverviewClient({ projectId }: { projectId: string }) {
     });
   }
 
-  async function runCheck(item: GraphConnection) {
-    const result = await act("check", { connectionId: item.id });
-    if (result) setToast({ tone: "ok", message: "بررسی سلامت انجام شد." });
+  async function runCheck(item: GraphConnection, deep = false) {
+    setBusy(true);
+    try {
+      await apiFetch<Result>(endpoint, { method: "POST", initData, projectId, body: { action: "check", connectionId: item.id, deep } });
+      const fresh = await apiFetch<Snapshot>(endpoint, { initData, projectId });
+      mutateGraph(() => fresh);
+      void reloadOverview();
+      const target = fresh.connections.find((entry) => entry.id === item.id);
+      const bad = target ? target.nodes.filter((node) => node.health.status === "error") : [];
+      setToast(bad.length
+        ? { tone: "error", message: `${fa(bad.length)} مرحله مشکل دارد: ${bad.map((node) => node.name).slice(0, 3).join("، ")}` }
+        : { tone: "ok", message: "همه مراحل این Connection سالم‌اند." });
+    } catch (reason) {
+      setToast({ tone: "error", message: reason instanceof Error ? reason.message : "بررسی انجام نشد." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkAll() {
+    if (!data || busy) return;
+    setBusy(true);
+    try {
+      const queue = [...data.connections];
+      const worker = async () => {
+        while (queue.length) {
+          const item = queue.shift();
+          if (item) await apiFetch<Result>(endpoint, { method: "POST", initData, projectId, body: { action: "check", connectionId: item.id } }).catch(() => null);
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      const fresh = await apiFetch<Snapshot>(endpoint, { initData, projectId });
+      mutateGraph(() => fresh);
+      void reloadOverview();
+      const broken = fresh.connections.reduce((sum, entry) => sum + entry.nodes.filter((node) => node.health.status === "error").length, 0);
+      setToast(broken
+        ? { tone: "error", message: `${fa(broken)} مرحله در Connectionها قطع یا دارای خطا است.` }
+        : { tone: "ok", message: "همه Connectionها سالم‌اند." });
+    } catch (reason) {
+      setToast({ tone: "error", message: reason instanceof Error ? reason.message : "بررسی انجام نشد." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function emergencyStop() {
+    const confirmed = await ask({
+      title: "توقف فوری کل پروژه؟",
+      description: "دریافت خبر، پردازش، ارسال به مقصدها و انتشار خودکار متوقف می‌شود و اجراهای در جریان نگه داشته می‌شوند. با «ادامه کار» همه‌چیز از همان‌جا ادامه پیدا می‌کند.",
+      confirmLabel: "توقف فوری",
+      danger: true
+    });
+    if (!confirmed) return;
+    const result = await act("emergency_stop");
+    if (result) setToast({ tone: "ok", message: `پروژه متوقف شد؛ ${fa(Number(result.pausedRuns || 0))} اجرا نگه داشته شد.` });
+  }
+
+  async function resumeAll() {
+    const result = await act("resume_all");
+    if (result) setToast({ tone: "ok", message: `کار ادامه پیدا کرد؛ ${fa(Number(result.resumedRuns || 0))} اجرا دوباره در صف قرار گرفت.` });
+  }
+
+  async function submitQuick(values: QuickValues): Promise<boolean> {
+    const created = await act("quick_connection", values);
+    if (!created || typeof created.connectionId !== "string") return false;
+    const id = created.connectionId;
+    try {
+      await flow({ action: "publish", connectionId: id, note: "ساخت سریع" });
+      setToast({ tone: "ok", message: "Connection ساخته و منتشر شد." });
+    } catch (reason) {
+      setToast({ tone: "error", message: `Connection ساخته شد ولی منتشر نشد: ${reason instanceof Error ? reason.message : ""}` });
+    }
+    await refreshGraph();
+    void reloadOverview();
+    openDetails(id);
+    return true;
   }
 
   async function removeConnection(item: GraphConnection) {
@@ -412,6 +493,10 @@ export function OverviewClient({ projectId }: { projectId: string }) {
             />
           </div>
           <div className="cv-actions">
+            <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || busy} onClick={() => void runCheck(item)}>
+              <Icon name="refresh" size={13} />
+              بررسی اتصال
+            </button>
             <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || Boolean(pending)} onClick={() => setTestFor(item.id)}>
               <Icon name="spark" size={13} />
               تست
@@ -444,6 +529,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                     type="button"
                     key={entry.id}
                     className="cv-chip"
+                    data-health={entry.health.status}
                     data-kind={entry.kind}
                     title={`${KIND_META[entry.kind].label}${entry.health.detail ? ` — ${entry.health.detail}` : ""}`}
                     onClick={() => openDetails(item.id, entry.id)}
@@ -506,6 +592,8 @@ export function OverviewClient({ projectId }: { projectId: string }) {
 
   const flowLoading = !initData || (graph.loading && !data);
   const orphans = (live?.sources ?? []).filter((item) => item.owners.length === 0);
+  const broken = data ? data.connections.reduce((sum, entry) => sum + entry.nodes.filter((node) => node.health.status === "error").length, 0) : 0;
+  const manager = can("system.manage");
   const tickStale = !live?.project.lastTickAt || Date.now() - Date.parse(live.project.lastTickAt) > 20 * 60_000;
   const projectTone = live?.project.status === "active" ? "ok" : live?.project.status === "paused" ? "warn" : "info";
   const projectLabel = live?.project.status === "active" ? "فعال" : live?.project.status === "paused" ? "متوقف" : "در حال راه‌اندازی";
@@ -527,6 +615,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                     <Link className="cv-pill" data-tone={live.totals.review ? "warn" : "neutral"} href={`${projectBase}/queue`}><i />بازبینی <b>{fa(live.totals.review)}</b></Link>
                     <span className="cv-pill" data-tone="info"><i />در پردازش <b>{fa(live.totals.processing)}</b></span>
                     <span className="cv-pill" data-tone={live.totals.attention ? "err" : "neutral"}><i />خطا <b>{fa(live.totals.attention)}</b></span>
+                    <span className="cv-pill" data-tone={broken ? "err" : "ok"}><i />اتصال قطع <b>{fa(broken)}</b></span>
                     <span className="cv-pill" data-tone="info"><i />صف انتشار <b>{fa(live.totals.scheduled)}</b></span>
                   </>
                 )}
@@ -535,15 +624,38 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                 <button type="button" className={`ce-icon-btn${overview.validating ? " is-spinning" : ""}`} onClick={refreshAll} aria-label="تازه‌سازی">
                   <Icon name="refresh" size={16} />
                 </button>
+                {live && manager && live.project.status === "active" && (
+                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void emergencyStop()}>
+                    <Icon name="power" size={14} />
+                    توقف فوری
+                  </button>
+                )}
+                {live && manager && live.project.status === "paused" && (
+                  <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" disabled={busy} onClick={() => void resumeAll()}>
+                    <Icon name="forward" size={14} />
+                    ادامه کار
+                  </button>
+                )}
+                <button type="button" className="ce-btn ce-btn-sm" disabled={!data || busy} onClick={() => void checkAll()}>
+                  <Icon name="check" size={14} />
+                  بررسی همه
+                </button>
+                <button type="button" className="ce-btn ce-btn-sm" onClick={() => setGuideOpen((value) => !value)}>راهنما</button>
                 <button type="button" className="ce-btn ce-btn-sm" onClick={() => setBotsOpen(true)} disabled={!data}>
                   <Icon name="key" size={14} />
                   Botها
                 </button>
                 {canEdit && (
-                  <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => setForm({ id: "", name: "", description: "" })}>
-                    <Icon name="plus" size={14} />
-                    Connection جدید
-                  </button>
+                  <>
+                    <button type="button" className="ce-btn ce-btn-sm" disabled={!data} onClick={() => setQuickOpen(true)}>
+                      <Icon name="spark" size={14} />
+                      ساخت سریع
+                    </button>
+                    <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => setForm({ id: "", name: "", description: "" })}>
+                      <Icon name="plus" size={14} />
+                      Connection جدید
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -574,10 +686,11 @@ export function OverviewClient({ projectId }: { projectId: string }) {
               </div>
             ) : (
               <>
+                {(guideOpen || data.connections.length === 0) && (
+                  <ConnectionGuide data={data} live={live} projectBase={projectBase} canEdit={canEdit} onQuick={() => setQuickOpen(true)} />
+                )}
                 <div className="cv-list">
-                  {data.connections.length === 0
-                    ? <div className="cv-empty">هنوز Connectionی ساخته نشده است. تا وقتی Connection فعالی نباشد هیچ خبری دریافت یا پردازش نمی‌شود.</div>
-                    : data.connections.map(renderConnection)}
+                  {data.connections.map(renderConnection)}
                 </div>
 
                 {orphans.length > 0 && (
@@ -673,6 +786,12 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                       </button>
                     )}
                     {canEdit && (
+                      <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void runCheck(connection, true)} title="فراخوانی آزمایشی مدل AI هم انجام می‌شود و از سهمیه مصرف می‌کند">
+                        <Icon name="spark" size={13} />
+                        تست کامل (AI)
+                      </button>
+                    )}
+                    {canEdit && (
                       <button type="button" className="ce-btn ce-btn-sm" onClick={() => setForm({ id: connection.id, name: connection.name, description: connection.description })}>
                         <Icon name="edit" size={13} />
                         ویرایش
@@ -748,9 +867,9 @@ export function OverviewClient({ projectId }: { projectId: string }) {
         />
       )}
 
-      {data && (
+      {data && botsOpen && (
         <BotsPanel
-          open={botsOpen}
+          open
           data={data}
           busy={busy}
           canManage={can("destinations.manage")}
@@ -759,16 +878,16 @@ export function OverviewClient({ projectId }: { projectId: string }) {
         />
       )}
 
-      {data && (
+      {data && panel && (
         <WorkflowPanel
-          open={Boolean(panel)}
+          open
           projectId={projectId}
           initData={initData}
-          connectionId={panel?.connectionId ?? ""}
+          connectionId={panel.connectionId}
           canEdit={canEdit}
           canSecrets={can("models.manage")}
-          initialTab={panel?.tab}
-          initialRunId={panel?.runId}
+          initialTab={panel.tab}
+          initialRunId={panel.runId}
           onClose={() => setPanel(null)}
           onChanged={async (id) => {
             await refreshGraph();
@@ -776,6 +895,10 @@ export function OverviewClient({ projectId }: { projectId: string }) {
             if (id) setConnectionId(id);
           }}
         />
+      )}
+
+      {data && quickOpen && (
+        <QuickConnect data={data} projectBase={projectBase} busy={busy} onClose={() => setQuickOpen(false)} onSubmit={submitQuick} />
       )}
 
       <Modal

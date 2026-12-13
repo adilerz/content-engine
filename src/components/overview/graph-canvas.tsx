@@ -14,13 +14,7 @@ import {
 } from "@/lib/graph-types";
 import type { NodeStat } from "@/lib/pipeline";
 
-export const TONE: Record<HealthStatus, Tone> = {
-  ok: "ok",
-  error: "err",
-  warn: "warn",
-  incomplete: "warn",
-  unknown: "neutral"
-};
+export { TONE } from "./tone";
 
 const BRANCH_LABEL = { pass: "عبور", fail: "رد", always: "" } as const;
 const fa = (value: number) => value.toLocaleString("fa-IR");
@@ -28,7 +22,7 @@ const fa = (value: number) => value.toLocaleString("fa-IR");
 function Markers() {
   return (
     <defs>
-      {(["ok", "err", "ghost"] as const).map((tone) => (
+      {(["ok", "err", "warn", "ghost"] as const).map((tone) => (
         <marker key={tone} id={`ov-arrow-${tone}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
           <path d="M0,1 L10,5 L0,9 z" className={`ov-arrow-${tone}`} />
         </marker>
@@ -71,8 +65,10 @@ export function GraphCanvas({ connection, selectedId, zoom, canEdit, stats, onSe
               const x2 = to.x + to.w;
               const y2 = to.y;
               const dx = Math.max(48, (x1 - x2) / 2);
-              const bad = statusOf.get(edge.from) === "error" || statusOf.get(edge.to) === "error";
-              const tone = edge.ghost ? "ghost" : bad ? "err" : "ok";
+              const ends = [statusOf.get(edge.from), statusOf.get(edge.to)];
+              const bad = ends.includes("error");
+              const caution = ends.some((status) => status === "warn" || status === "incomplete");
+              const tone = edge.ghost ? "ghost" : bad ? "err" : caution ? "warn" : "ok";
               const label = BRANCH_LABEL[edge.branch];
               return (
                 <g key={edge.id}>

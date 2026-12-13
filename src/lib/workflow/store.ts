@@ -633,3 +633,99 @@ export async function latestSampleForConnection(projectId: string, connectionId:
     sourceName: String(row.origin_source_name || "")
   };
 }
+
+export async function batchPinnedHashes(projectId: string): Promise<Map<string, string>> {
+  const sql = db();
+  const [connRows, nodeRows, edgeRows, linkRows, snapshotRows] = await Promise.all([
+    sql`SELECT id FROM graph_connections WHERE project_id = ${projectId}`,
+    sql`
+      SELECT n.id, n.connection_id, n.component_id, n.config AS node_config, c.kind, c.name, c.ref_id, c.config AS comp_config
+      FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id
+      WHERE n.project_id = ${projectId}
+    `,
+    sql`SELECT id, connection_id, from_node, to_node, branch FROM graph_edges WHERE project_id = ${projectId}`,
+    sql`SELECT id, from_connection_id, from_node_id, to_connection_id FROM graph_links WHERE project_id = ${projectId}`,
+    sql`
+      SELECT c.id, v.snapshot
+      FROM graph_connections c INNER JOIN graph_versions v ON v.id = c.published_version_id
+      WHERE c.project_id = ${projectId}
+        AND c.id IN (SELECT to_connection_id FROM graph_links WHERE project_id = ${projectId})
+    `
+  ]) as unknown as Row[][];
+
+  const nodesBy = new Map<string, FlatNode[]>();
+  for (const row of nodeRows) {
+    const connectionId = String(row.connection_id);
+    const { runtime, ...rest } = asObject(row.node_config);
+    const node: FlatNode = {
+      id: String(row.id),
+      connectionId,
+      connectionName: "",
+      componentId: String(row.component_id),
+      kind: String(row.kind),
+      name: String(row.name),
+      refId: row.ref_id ? String(row.ref_id) : null,
+      position: 0,
+      config: { ...asObject(row.comp_config), ...rest },
+      runtime: sanitizeRuntime(runtime)
+    };
+    const list = nodesBy.get(connectionId);
+    if (list) list.push(node);
+    else nodesBy.set(connectionId, [node]);
+  }
+
+  const edgesBy = new Map<string, FlatEdge[]>();
+  for (const row of edgeRows) {
+    const connectionId = String(row.connection_id);
+    const branch = ["pass", "fail"].includes(String(row.branch)) ? String(row.branch) as Branch : "always";
+    const edge: FlatEdge = { id: String(row.id), from: String(row.from_node), to: String(row.to_node), branch, link: false };
+    const list = edgesBy.get(connectionId);
+    if (list) list.push(edge);
+    else edgesBy.set(connectionId, [edge]);
+  }
+
+  const linksBy = new Map<string, Row[]>();
+  for (const row of linkRows) {
+    const key = String(row.from_connection_id);
+    const list = linksBy.get(key);
+    if (list) list.push(row);
+    else linksBy.set(key, [row]);
+  }
+
+  const snapshots = new Map<string, FlatGraph>();
+  for (const row of snapshotRows) {
+    try {
+      snapshots.set(String(row.id), asGraph(row.snapshot));
+    } catch {
+      continue;
+    }
+  }
+
+  const hashes = new Map<string, string>();
+  for (const connRow of connRows) {
+    const connectionId = String(connRow.id);
+    const nodeMap = new Map<string, FlatNode>((nodesBy.get(connectionId) || []).map((node) => [node.id, node] as [string, FlatNode]));
+    const edgeMap = new Map<string, FlatEdge>((edgesBy.get(connectionId) || []).map((edge) => [edge.id, edge] as [string, FlatEdge]));
+    let valid = true;
+    for (const link of linksBy.get(connectionId) || []) {
+      const target = snapshots.get(String(link.to_connection_id));
+      if (!target) { valid = false; break; }
+      const incoming = new Set(target.edges.map((edge) => edge.to));
+      const entries = target.nodes.filter((node) => node.kind === "source" && !incoming.has(node.id));
+      if (entries.length === 0) { valid = false; break; }
+      for (const node of target.nodes) nodeMap.set(node.id, node);
+      for (const edge of target.edges) edgeMap.set(edge.id, edge);
+      const fromNode = nodeMap.get(String(link.from_node_id));
+      const branching = Boolean(fromNode && getHandler(fromNode.kind)?.branching);
+      for (const entry of entries) {
+        const id = `link:${String(link.id)}:${entry.id}`;
+        edgeMap.set(id, { id, from: String(link.from_node_id), to: entry.id, branch: branching ? "pass" : "always", link: true });
+      }
+    }
+    if (valid) {
+      hashes.set(connectionId, graphHash({ rootConnectionId: connectionId, nodes: [...nodeMap.values()], edges: [...edgeMap.values()] }));
+    }
+  }
+  return hashes;
+}
+

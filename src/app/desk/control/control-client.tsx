@@ -27,7 +27,7 @@ type Snapshot = {
   ownerId: number;
   admins: AdminRow[]; destinations: Dest[]; rules: RuleRow[]; sources: SourceRow[];
   deliveries: Delivery[]; activity: Activity[];
-  settings: { autoPublishEnabled: boolean; killSwitch: boolean; reviewChatId?: string; projectStatus?: string; lastTickAt?: string | null; lastMaintenanceAt?: string | null };
+  settings: { autoPublishEnabled: boolean; killSwitch: boolean; reviewChatId?: string; reviewExtraChatIds?: string[]; projectStatus?: string; lastTickAt?: string | null; lastMaintenanceAt?: string | null };
 };
 type Tab = "destinations" | "rules" | "admins" | "system";
 type DestForm = { id: string; name: string; chatId: string; enabled: boolean; isDefault: boolean; hourly: string; daily: string; gap: string; start: string; end: string; tz: string; days: number[] };
@@ -76,6 +76,7 @@ export function ControlClient({ projectId: requestedProjectId }: { projectId?: s
   const [adminForm, setAdminForm] = useState<AdminForm>(emptyAdmin);
   const [adminOpen, setAdminOpen] = useState(false);
   const [reviewChatId, setReviewChatId] = useState("");
+  const [extraChats, setExtraChats] = useState("");
 
   const headers = useMemo(() => ({ "content-type": "application/json", "x-telegram-init-data": initData, "x-project-id": projectId }), [initData, projectId]);
 
@@ -87,6 +88,7 @@ export function ControlClient({ projectId: requestedProjectId }: { projectId?: s
       if (!response.ok || !result.ok) throw new Error(result.error || "دریافت اطلاعات ناموفق بود.");
       setData(result);
       setReviewChatId(result.settings?.reviewChatId || "");
+      setExtraChats((result.settings?.reviewExtraChatIds || []).join("\n"));
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ارتباط با سرور برقرار نشد.");
@@ -119,9 +121,12 @@ export function ControlClient({ projectId: requestedProjectId }: { projectId?: s
   const can = (permission: string) => Boolean(data?.me.permissions.includes(permission));
 
   async function saveReviewChat() {
-    const result = await call("set_review_chat", { reviewChatId });
+    const result = await call("set_review_chat", {
+      reviewChatId,
+      extraReviewChatIds: extraChats.split(/[\s,،]+/).filter(Boolean)
+    });
     if (!result) return;
-    setNotice("چت بازبینی این پروژه ذخیره شد.");
+    setNotice("چت‌های بازبینی این پروژه ذخیره شد.");
     await load(initData);
   }
 
@@ -465,6 +470,10 @@ export function ControlClient({ projectId: requestedProjectId }: { projectId?: s
                   <Field label="شناسه چت بازبینی">
                     <input className="ce-input" dir="ltr" value={reviewChatId} onChange={(event) => setReviewChatId(event.target.value)} placeholder="-1001234567890 یا @username" maxLength={64}/>
                   </Field>
+                  <Field label="چت‌های بازبینی اضافه" hint="هر خط یک چت">
+                    <textarea className="ce-textarea" dir="ltr" rows={3} value={extraChats} onChange={(event) => setExtraChats(event.target.value)} placeholder={"-1001234567890\n@reviewers"} />
+                  </Field>
+                  <p className="ce-help">وقتی حالت خودکار خاموش است، هر خبر به همه این چت‌ها می‌رود. هر عضو پروژه با نقش «تأییدکننده» یا بالاتر می‌تواند از هر کدام تأیید یا رد کند و تصمیم اول برنده است.</p>
                   <div className="ce-actions"><button type="button" className="ce-btn ce-btn-primary" disabled={busy || !can("system.manage")} onClick={() => void saveReviewChat()}>ذخیره چت بازبینی</button></div>
                   <p className="ce-help">ربات باید عضو این گروه باشد. برای کانال، دسترسی ادمین و ارسال پیام لازم است. پیش از فعال‌سازی پروژه این مقصد را بررسی کن.</p>
                 </div>

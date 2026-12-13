@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { db } from "@/lib/db";
+import { testProfile } from "@/lib/ai";
 import { config } from "@/lib/config";
 import { logActivity, type Permission, type Role, permissionsFor } from "@/lib/access";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
@@ -120,6 +121,7 @@ export async function claimOnce(
 
 export function permissionFor(action: string, kind?: string): Permission {
   if (["save_bot", "delete_bot", "check_bot", "test_downloader"].includes(action)) return "destinations.manage";
+  if (["emergency_stop", "resume_all"].includes(action)) return "system.manage";
   if (action === "create_component") {
     if (kind === "source") return "sources.manage";
     if (kind === "destination" || kind === "http") return "destinations.manage";
@@ -129,42 +131,49 @@ export function permissionFor(action: string, kind?: string): Permission {
 }
 
 async function syncComponents(projectId: string): Promise<void> {
-  const sql = db();
-  await Promise.all([
-    sql`
+  await db()`
+    WITH new_sources AS (
       INSERT INTO graph_components (id, project_id, kind, name, ref_id, config)
       SELECT gen_random_uuid()::text, ${projectId}, 'source', s.name, s.id, '{}'::jsonb
-      FROM news_sources s WHERE s.project_id = ${projectId} AND s.archived_at IS NULL
+      FROM news_sources s
+      WHERE s.project_id = ${projectId} AND s.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM graph_components c WHERE c.project_id = ${projectId} AND c.kind = 'source' AND c.ref_id = s.id)
       ON CONFLICT DO NOTHING
-    `,
-    sql`
+      RETURNING 1
+    ), new_destinations AS (
       INSERT INTO graph_components (id, project_id, kind, name, ref_id, config)
       SELECT gen_random_uuid()::text, ${projectId}, 'destination', d.name, d.id, '{}'::jsonb
-      FROM destinations d WHERE d.project_id = ${projectId}
+      FROM destinations d
+      WHERE d.project_id = ${projectId}
+        AND NOT EXISTS (SELECT 1 FROM graph_components c WHERE c.project_id = ${projectId} AND c.kind = 'destination' AND c.ref_id = d.id)
       ON CONFLICT DO NOTHING
-    `,
-    sql`
+      RETURNING 1
+    ), new_agents AS (
       INSERT INTO graph_components (id, project_id, kind, name, ref_id, config)
       SELECT gen_random_uuid()::text, ${projectId}, 'ai_agent', p.name, p.id, '{}'::jsonb
-      FROM ai_profiles p WHERE p.project_id = ${projectId} AND p.task = 'news_draft'
+      FROM ai_profiles p
+      WHERE p.project_id = ${projectId} AND p.task = 'news_draft'
+        AND NOT EXISTS (SELECT 1 FROM graph_components c WHERE c.project_id = ${projectId} AND c.kind = 'ai_agent' AND c.ref_id = p.id)
       ON CONFLICT DO NOTHING
-    `,
-    sql`
+      RETURNING 1
+    ), renamed_sources AS (
       UPDATE graph_components c SET name = s.name, updated_at = NOW()
       FROM news_sources s
       WHERE c.project_id = ${projectId} AND c.kind = 'source' AND c.ref_id = s.id AND c.name <> s.name
-    `,
-    sql`
+      RETURNING 1
+    ), renamed_destinations AS (
       UPDATE graph_components c SET name = d.name, updated_at = NOW()
       FROM destinations d
       WHERE c.project_id = ${projectId} AND c.kind = 'destination' AND c.ref_id = d.id AND c.name <> d.name
-    `,
-    sql`
+      RETURNING 1
+    ), renamed_agents AS (
       UPDATE graph_components c SET name = p.name, updated_at = NOW()
       FROM ai_profiles p
       WHERE c.project_id = ${projectId} AND c.kind = 'ai_agent' AND c.ref_id = p.id AND c.name <> p.name
-    `
-  ]);
+      RETURNING 1
+    )
+    SELECT 1
+  `;
 }
 
 type Ctx = { sources: Map<string, Row>; dests: Map<string, Row>; ai: Map<string, Row> };
@@ -703,6 +712,21 @@ async function botUsageCount(projectId: string, botId: string): Promise<number> 
   return total;
 }
 
+function idList(value: unknown, limit: number): string[] {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 80))].slice(0, limit)
+    : [];
+}
+
+async function checkAgent(projectId: string, componentId: string, profileId: string): Promise<void> {
+  try {
+    await testProfile(profileId, projectId);
+    await storeHealth(componentId, "ok", "فراخوانی آزمایشی مدل موفق بود.");
+  } catch (error) {
+    await storeHealth(componentId, "error", (error instanceof Error ? error.message : "تست مدل ناموفق بود.").slice(0, 400));
+  }
+}
+
 export async function runAction(
   projectId: string,
   access: { id: number },
@@ -1079,8 +1103,9 @@ export async function runAction(
     case "check": {
       const connectionId = text(payload.connectionId, 80);
       await getConnection(projectId, connectionId);
+      const deep = payload.deep === true;
       const rows = await sql`
-        SELECT n.config AS node_config, c.id AS comp_id, c.kind, c.ref_id
+        SELECT n.config AS node_config, c.id AS comp_id, c.kind, c.ref_id, c.config AS comp_config
         FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id
         WHERE n.connection_id = ${connectionId} AND n.project_id = ${projectId}
       ` as unknown as Row[];
@@ -1104,11 +1129,110 @@ export async function runAction(
           if (botId && botId !== "system") botIds.add(botId);
         }
         if (kind === "media") for (const route of routesOf(cfg)) if (route.botId) botIds.add(route.botId);
+        if (deep && kind === "ai_agent" && !doneComponents.has(compId)) {
+          const profileId = str(row.ref_id) || str(obj(row.comp_config).profileId);
+          if (profileId) {
+            doneComponents.add(compId);
+            tasks.push(checkAgent(projectId, compId, profileId));
+          }
+        }
       }
       for (const botId of botIds) tasks.push(checkBot(projectId, botId));
       await Promise.allSettled(tasks.slice(0, 16));
-      await log(connectionId);
+      await log(connectionId, deep ? "deep" : "fast");
       return {};
+    }
+
+    case "emergency_stop": {
+      await sql`UPDATE workspace_projects SET status = 'paused', updated_at = NOW() WHERE id = ${projectId} AND status = 'active'`;
+      await sql`
+        INSERT INTO project_settings (project_id, setting_key, value, updated_at)
+        VALUES (${projectId}, 'global_kill_switch', ${JSON.stringify(true)}::jsonb, NOW())
+        ON CONFLICT (project_id, setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      `;
+      const paused = await sql`
+        UPDATE graph_runs SET status = 'paused', lease_until = NULL, updated_at = NOW()
+        WHERE project_id = ${projectId} AND mode = 'live' AND status IN ('queued', 'running', 'waiting')
+        RETURNING id
+      `;
+      await log(projectId, `${paused.length} runs paused`);
+      return { pausedRuns: paused.length };
+    }
+
+    case "resume_all": {
+      const resumed = await sql`
+        UPDATE graph_runs SET status = 'queued', resume_at = NULL, lease_until = NULL, updated_at = NOW()
+        WHERE project_id = ${projectId} AND mode = 'live' AND status = 'paused'
+        RETURNING id
+      `;
+      await sql`
+        INSERT INTO project_settings (project_id, setting_key, value, updated_at)
+        VALUES (${projectId}, 'global_kill_switch', ${JSON.stringify(false)}::jsonb, NOW())
+        ON CONFLICT (project_id, setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      `;
+      await sql`UPDATE workspace_projects SET status = 'active', updated_at = NOW() WHERE id = ${projectId} AND status = 'paused'`;
+      await log(projectId, `${resumed.length} runs resumed`);
+      return { resumedRuns: resumed.length };
+    }
+
+    case "quick_connection": {
+      const name = text(payload.name, 80);
+      if (name.length < 2) throw new GraphError("نام Connection باید حداقل ۲ کاراکتر باشد.");
+      const sourceIds = idList(payload.sourceComponentIds, 20);
+      const destinationIds = idList(payload.destinationComponentIds, 20);
+      const agentId = text(payload.agentComponentId, 80);
+      if (sourceIds.length === 0 || destinationIds.length === 0) throw new GraphError("حداقل یک منبع و یک مقصد انتخاب کن.");
+      const count = await sql`SELECT COUNT(*)::int AS total FROM graph_connections WHERE project_id = ${projectId}` as unknown as Row[];
+      if (Number(count[0]?.total || 0) >= MAX_CONNECTIONS) throw new GraphError("سقف تعداد Connection پروژه تکمیل شده است.", 409);
+
+      const wanted = [...sourceIds, ...destinationIds, ...(agentId ? [agentId] : [])];
+      const found = await sql`
+        SELECT id, kind FROM graph_components
+        WHERE project_id = ${projectId} AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify(wanted)}::jsonb))
+      ` as unknown as Row[];
+      const kinds = new Map(found.map((row) => [str(row.id), str(row.kind)] as [string, string]));
+      const invalid =
+        sourceIds.some((id) => kinds.get(id) !== "source") ||
+        destinationIds.some((id) => kinds.get(id) !== "destination") ||
+        Boolean(agentId && kinds.get(agentId) !== "ai_agent");
+      if (invalid) throw new GraphError("مؤلفه‌های انتخاب‌شده معتبر نیستند.");
+
+      const runtime = { retries: 1, timeoutSeconds: 0, onError: "fail" };
+      const deliveryMode = payload.deliveryMode === "auto" ? "auto" : "manual";
+      const connectionId = randomUUID();
+      const sourceNodes = sourceIds.map((componentId) => ({ id: randomUUID(), component_id: componentId, config: { runtime, locals: {} } }));
+      const agentNode = agentId ? { id: randomUUID(), component_id: agentId, config: { runtime, locals: {} } } : null;
+      const destinationNodes = destinationIds.map((componentId) => ({
+        id: randomUUID(),
+        component_id: componentId,
+        config: { publisherBotId: "", mode: "publish", runtime, locals: {} }
+      }));
+      const nodes = [...sourceNodes, ...(agentNode ? [agentNode] : []), ...destinationNodes].map((node, index) => ({ ...node, position: index }));
+      const edges: Array<{ id: string; from_node: string; to_node: string }> = [];
+      for (const source of sourceNodes) {
+        if (agentNode) edges.push({ id: randomUUID(), from_node: source.id, to_node: agentNode.id });
+        else for (const destination of destinationNodes) edges.push({ id: randomUUID(), from_node: source.id, to_node: destination.id });
+      }
+      if (agentNode) for (const destination of destinationNodes) edges.push({ id: randomUUID(), from_node: agentNode.id, to_node: destination.id });
+
+      await sql.transaction((tx) => [
+        tx`
+          INSERT INTO graph_connections (id, project_id, name, description, delivery_mode)
+          VALUES (${connectionId}, ${projectId}, ${name}, ${text(payload.description, 300)}, ${deliveryMode})
+        `,
+        tx`
+          INSERT INTO graph_nodes (id, project_id, connection_id, component_id, config, position)
+          SELECT x.id, ${projectId}, ${connectionId}, x.component_id, x.config, x.position
+          FROM jsonb_to_recordset(${JSON.stringify(nodes)}::jsonb) AS x(id text, component_id text, config jsonb, position int)
+        `,
+        tx`
+          INSERT INTO graph_edges (id, project_id, connection_id, from_node, to_node, branch)
+          SELECT x.id, ${projectId}, ${connectionId}, x.from_node, x.to_node, 'always'
+          FROM jsonb_to_recordset(${JSON.stringify(edges)}::jsonb) AS x(id text, from_node text, to_node text)
+        `
+      ]);
+      await log(connectionId, name);
+      return { connectionId };
     }
 
     case "media_plan": {

@@ -20,6 +20,7 @@ import {
   telegramRequest
 } from "@/lib/telegram";
 import { resolveProjectAccess } from "@/lib/workspaces";
+import { closeReviewMirrors, findMirrorArticleId, refreshReviewMessages } from "@/lib/review-mirrors";
 import type { ArticleRow } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -65,13 +66,18 @@ async function getArticle(id: string): Promise<ProjectArticle | null> {
 
 async function handleReplyEdit(message: TelegramMessage): Promise<boolean> {
   if (!message.text || !message.reply_to_message) return false;
+  const chatId = String(message.chat.id);
+  const repliedId = message.reply_to_message.message_id;
+  const mirrorArticleId = await findMirrorArticleId(chatId, repliedId);
   const rows = await db()`
     SELECT id, project_id, source_key, link, source_title, source_excerpt, image_url,
            draft_title, draft_body, ai_mode, status, review_chat_id, review_message_id
     FROM articles
-    WHERE review_chat_id = ${String(message.chat.id)}
-      AND review_message_id = ${message.reply_to_message.message_id}
-      AND status = 'pending_review'
+    WHERE status = 'pending_review'
+      AND (
+        (review_chat_id = ${chatId} AND review_message_id = ${repliedId})
+        OR id = ${mirrorArticleId ?? ""}
+      )
     LIMIT 1
   ` as unknown as ProjectArticle[];
   const article = rows[0];
@@ -100,12 +106,14 @@ async function handleReplyEdit(message: TelegramMessage): Promise<boolean> {
     await sendText(message.chat.id, "وضعیت خبر تغییر کرده است؛ پیام جدید را بررسی کن.", message.message_id);
     return true;
   }
-  await editReviewMessage(String(message.chat.id), Number(article.review_message_id), article.id, {
+  const input = {
     title: article.draft_title || article.source_title,
     body: replacement,
     link: article.link,
     aiMode: article.ai_mode
-  });
+  };
+  await editReviewMessage(chatId, repliedId, article.id, input);
+  await refreshReviewMessages(article.id, input, chatId);
   await logActivity(access.id, "article.edit", article.id, "Telegram reply edit", article.project_id);
   await sendText(message.chat.id, "✅ متن پیش‌نویس به‌روزرسانی شد. حالا از دکمه تأیید استفاده کن.", message.message_id);
   return true;
@@ -258,10 +266,13 @@ async function handleCallback(update: NonNullable<TelegramUpdate["callback_query
     await answerCallback(update.id, "برای تأیید یا رد خبر در این پروژه دسترسی نداری.");
     return;
   }
-  if (
-    (article.review_chat_id && article.review_chat_id !== String(message.chat.id)) ||
-    (article.review_message_id && Number(article.review_message_id) !== message.message_id)
-  ) {
+
+  const chatKey = String(message.chat.id);
+  const onPrimary =
+    (!article.review_chat_id || article.review_chat_id === chatKey) &&
+    (!article.review_message_id || Number(article.review_message_id) === message.message_id);
+  const fromMirror = !onPrimary && (await findMirrorArticleId(chatKey, message.message_id)) === article.id;
+  if (!onPrimary && !fromMirror) {
     await answerCallback(update.id, "این دکمه قدیمی است؛ از آخرین پیام خبر استفاده کن.");
     return;
   }
@@ -287,8 +298,10 @@ async function handleCallback(update: NonNullable<TelegramUpdate["callback_query
       return;
     }
     await logActivity(access.id, "article.reject", articleId, title, article.project_id);
+    const targetChat = fromMirror && article.review_chat_id ? article.review_chat_id : chatKey;
+    const targetMessage = fromMirror && article.review_message_id ? Number(article.review_message_id) : message.message_id;
     try {
-      const statusMessage = await editArticleStatusMessage(String(message.chat.id), message.message_id, articleId, "rejected", title);
+      const statusMessage = await editArticleStatusMessage(targetChat, targetMessage, articleId, "rejected", title);
       await db()`
         UPDATE articles
         SET review_chat_id = ${String(statusMessage.chat.id)},
@@ -298,6 +311,7 @@ async function handleCallback(update: NonNullable<TelegramUpdate["callback_query
     } catch (error) {
       console.error("Could not attach the restore action:", error instanceof Error ? error.message : error);
     }
+    await closeReviewMirrors(articleId, `🗑 <b>خبر رد شد</b>\n\n${escapeHtml(title)}`).catch(() => undefined);
     await answerCallback(update.id, "خبر رد شد و در بایگانی باقی ماند.");
     return;
   }

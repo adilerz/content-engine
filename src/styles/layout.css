@@ -1,5 +1,11 @@
-/* ───────── Full-width pages (everything except the sidebar) ───────── */
-.ce-app main.ce-content .ce-page { width: 100%; max-width: none; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 48px; }
+.ce-app main.ce-content { scrollbar-gutter: stable; }
+.ce-app main.ce-content:not([data-flush]) { display: block; overflow-x: hidden; overflow-y: auto; }
+.ce-app main.ce-content .ce-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: none; min-height: 0; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 56px; }
+.ce-app main.ce-content .ce-page > * { flex: none; min-width: 0; }
+.ce-app main.ce-content .ce-page > .ce-card { flex: none; min-height: 0; display: block; overflow: hidden; overflow: clip; }
+.ce-app main.ce-content .ce-page > .ce-card > .ce-card-body { flex: none; overflow: visible; }
+.ce-app main.ce-content .ce-page > .ce-card > .ce-card-head { flex-wrap: wrap; }
+.ce-app main.ce-content .ce-page > .vc-scroll { overflow: visible; padding: 0; margin: 0; }
 .ce-app main.ce-content .ws-members-main { width: 100%; max-width: none; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 48px; }
 .ce-app main.ce-content .ws-project-body { width: 100%; max-width: none; padding-inline: clamp(14px, 1.8vw, 28px); }
 .ce-app main.ce-content .np { width: 100%; max-width: none; padding: 20px clamp(14px, 1.8vw, 28px) 0; }
@@ -8,18 +14,21 @@
 .ce-app main.ce-content .ws-loading { width: 100%; }
 .ce-app main.ce-content .ws-loading .ws-skeleton { width: min(100%, 720px); }
 
-/* Use the extra width: lists flow into two columns on wide screens */
-@media (min-width: 1360px) {
-  .ce-app main.ce-content .ce-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ce-app main.ce-content .ce-items > .ce-item { border-top: 1px solid var(--line); }
-  .ce-app main.ce-content .ce-items > .ce-item:nth-child(-n + 2) { border-top: 0; }
-  .ce-app main.ce-content .ce-items > .ce-item:nth-child(even) { border-inline-start: 1px solid var(--line); }
-  .ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) { grid-template-columns: minmax(0, 1fr) auto; row-gap: 12px; }
-  .ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
-  .ce-app main.ce-content .ce-media-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
-}
+.ce-app main.ce-content .ov { display: grid; flex: none; gap: 14px; min-height: 0; padding: 16px clamp(14px, 1.8vw, 28px) 48px; }
+.ce-app main.ce-content .ov > * { flex: none; min-width: 0; }
+.ce-app main.ce-content .ov .ov-stage { flex: none; height: clamp(460px, calc(100dvh - 250px), 940px); min-height: 460px; }
 
-/* Settings-style pages: two panels side by side */
+.ce-app main.ce-content .ce-items { display: grid; grid-template-columns: minmax(0, 1fr); }
+.ce-app main.ce-content .ce-items > .ce-item { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; padding: 16px 20px; border: 0; border-top: 1px solid var(--line); border-inline-start: 0; }
+.ce-app main.ce-content .ce-items > .ce-item:first-child { border-top: 0; }
+.ce-app main.ce-content .ce-items > .ce-item.is-stack { display: grid; align-items: stretch; gap: 12px; }
+.ce-app main.ce-content .ce-items > .ce-item > * { min-width: 0; }
+.ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) > :nth-child(1) { flex: 1 1 240px; }
+.ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) > :nth-child(2) { flex: 1 1 220px; }
+.ce-app main.ce-content .ce-items > .ce-item:not(.is-stack) > :nth-child(3) { flex: 0 1 auto; margin-inline-start: auto; }
+.ce-app main.ce-content .ce-actions { min-width: 0; }
+.ce-app main.ce-content .ce-media-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+
 @media (min-width: 1100px) {
   .ce-app main.ce-content .ws-members-main:has(> section:nth-of-type(2)) {
     display: grid;
@@ -36,7 +45,10 @@
   .ce-app main.ce-content .np > .np-bar { grid-column: 1 / -1; }
 }
 
-/* ───────── Unified loading skeletons ───────── */
+@media (max-width: 859px) {
+  .ce-app main.ce-content .ov .ov-stage { height: clamp(420px, calc(100dvh - 300px), 800px); min-height: 420px; }
+}
+
 .ld { display: grid; gap: 16px; width: 100%; padding: 20px clamp(14px, 1.8vw, 28px) 40px; animation: ce-enter 0.18s var(--ease); }
 .ld-board { padding: 0; }
 .ld-head { display: grid; gap: 8px; }

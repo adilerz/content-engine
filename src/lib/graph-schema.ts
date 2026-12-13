@@ -1,4 +1,4 @@
-import { db } from "@/lib/db";
+import { ensureSchema } from "@/lib/schema-runner";
 
 const STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS graph_connections (
@@ -111,24 +111,7 @@ const STATEMENTS: string[] = [
   )`
 ];
 
-let ready: Promise<void> | null = null;
 
 export function ensureGraphSchema(): Promise<void> {
-  if (!ready) {
-    ready = (async () => {
-      const sql = db();
-      for (const statement of STATEMENTS) {
-        try {
-          await sql.query(statement, []);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "";
-          if (!/already exists|duplicate key/i.test(message)) throw error;
-        }
-      }
-    })().catch((error) => {
-      ready = null;
-      throw error;
-    });
-  }
-  return ready;
+  return ensureSchema("graph", STATEMENTS);
 }

@@ -261,7 +261,12 @@ async function handoff(run: RunRecord, graph: FlatGraph, steps: Map<string, Step
     SELECT delivery_mode FROM graph_connections
     WHERE id = ${run.connection_id} AND project_id = ${run.project_id} LIMIT 1
   ` as unknown as Array<{ delivery_mode: string }>;
-  const publish = modeRows[0]?.delivery_mode === "auto" && !intents.some((entry) => entry.mode === "review");
+  const killRows = await sql`
+    SELECT value FROM project_settings
+    WHERE project_id = ${run.project_id} AND setting_key = 'global_kill_switch' LIMIT 1
+  ` as unknown as Array<{ value: unknown }>;
+  const killed = killRows[0]?.value === true || killRows[0]?.value === "true";
+  const publish = !killed && modeRows[0]?.delivery_mode === "auto" && !intents.some((entry) => entry.mode === "review");
 
   const targets = JSON.stringify(intents.map((entry) => ({ destination_id: entry.destinationId, bot_id: entry.botId })));
 

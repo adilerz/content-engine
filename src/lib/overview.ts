@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
-import { graphHash, loadDraftGraph } from "@/lib/workflow/store";
+import { batchPinnedHashes } from "@/lib/workflow/store";
 import type { NodeStat } from "@/lib/pipeline";
 
 type Row = Record<string, unknown>;
@@ -96,7 +96,7 @@ export async function loadOverview(projectId: string): Promise<OverviewSnapshot 
   await ensureWorkflowSchema();
   const sql = db();
 
-  const [projectRows, connectionRows, sourceRows, totalRows, lastRunRows, countRows, stepRows, settingRows] = await Promise.all([
+  const [projectRows, connectionRows, sourceRows, totalRows, lastRunRows, countRows, stepRows, settingRows, hashMap] = await Promise.all([
     safeRows(sql`SELECT id, name, status, last_tick_at FROM workspace_projects WHERE id = ${projectId} LIMIT 1`),
     safeRows(sql`
       SELECT c.id, c.name, c.enabled, c.delivery_mode, c.published_version_id,
@@ -163,7 +163,8 @@ export async function loadOverview(projectId: string): Promise<OverviewSnapshot 
     safeRows(sql`
       SELECT value FROM project_settings
       WHERE project_id = ${projectId} AND setting_key = 'review_chat_id' LIMIT 1
-    `)
+    `),
+    batchPinnedHashes(projectId).catch(() => null)
   ]);
 
   const projectRow = projectRows[0];
@@ -222,13 +223,10 @@ export async function loadOverview(projectId: string): Promise<OverviewSnapshot 
   }
 
   const dirty = new Map<string, boolean>();
-  await Promise.all(connectionRows.filter((row) => row.published_version_id).map(async (row) => {
-    try {
-      dirty.set(s(row.id), graphHash(await loadDraftGraph(projectId, s(row.id), "pin")) !== s(row.hash));
-    } catch {
-      dirty.set(s(row.id), true);
-    }
-  }));
+  for (const row of connectionRows) {
+    if (!row.published_version_id) continue;
+    dirty.set(s(row.id), !hashMap || hashMap.get(s(row.id)) !== s(row.hash));
+  }
 
   const connections: OverviewConnection[] = connectionRows.map((row) => {
     const id = s(row.id);
